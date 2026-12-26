@@ -1,0 +1,20 @@
+{
+  "name": "ai-reviewer",
+  "version": "0.1.0",
+  "private": true,
+  "description": "工作方法说明书 AI 审核工具",
+  "main": "electron/main.js",
+  "bin": {
+    "ai-reviewer": "bin/ai-reviewer.js"
+  },
+  "scripts": {
+    "start": "electron .",
+    "start:test": "cross-env-shell REVIEW_TEST=1 electron ."
+  },
+  "dependencies": {
+    "xlsx": "^0.18.5"
+  },
+  "devDependencies": {
+    "electron": "^33.0.0"
+  }
+}
