@@ -21,12 +21,26 @@ contextBridge.exposeInMainWorld("api", {
   webTabFeed: (tabId, action, kind, extra) => ipcRenderer.invoke("webtab:feed-action", { tabId, action, kind, extra }),
   webTabPopout: (tabId) => ipcRenderer.invoke("webtab:popout", { tabId }),
   webTabClose: (tabId) => ipcRenderer.invoke("webtab:close", tabId),
+  dstGetState: () => ipcRenderer.invoke("dst:get-state"),
+  dstToggle: (key, enabled) => ipcRenderer.invoke("dst:toggle", { key, enabled }),
+  dstCmd: (tabId, cmd) => ipcRenderer.invoke("dst:cmd", { tabId, cmd }),
+  onDstNotice: (cb) => {
+    const listener = (_e, payload) => cb(payload);
+    ipcRenderer.on("dst:notice", listener);
+    return () => ipcRenderer.removeListener("dst:notice", listener);
+  },
+  onDstScripts: (cb) => {
+    const listener = (_e, scripts) => cb(scripts);
+    ipcRenderer.on("dst:scripts", listener);
+    return () => ipcRenderer.removeListener("dst:scripts", listener);
+  },
   onWebTabEvent: (cb) => {
     const listener = (_e, evt) => cb(evt);
     ipcRenderer.on("webtab:event", listener);
     return () => ipcRenderer.removeListener("webtab:event", listener);
   },
   exportModifiedWorkbook: (sessionId, overrides) => ipcRenderer.invoke("workbook:export-modified", { sessionId, overrides }),
+  exportCommentedWorkbook: (sessionId) => ipcRenderer.invoke("workbook:export-commented", { sessionId }),
   saveReviewDraft: (sessionId, overrides) => ipcRenderer.invoke("review:draft", { sessionId, overrides }),
   startReaudit: (sessionId, overrides) => ipcRenderer.invoke("review:reaudit", { sessionId, overrides }),
   agentNew: (text) => ipcRenderer.invoke("agent:new", { text }),
@@ -41,7 +55,9 @@ contextBridge.exposeInMainWorld("api", {
   loadTabs: () => ipcRenderer.invoke("tabs:load"),
   saveTabs: (data) => ipcRenderer.invoke("tabs:save", data),
   getStandardsManual: () => ipcRenderer.invoke("standards:manual"),
-  weatherGet: () => ipcRenderer.invoke("weather:get"),
+  weatherGet: (force) => ipcRenderer.invoke("weather:get", !!force),
+  holidaysGet: (years) => ipcRenderer.invoke("holidays:get", { years: years || [] }),
+  calGet: (force) => ipcRenderer.invoke("cal:get", !!force),
   weatherSearchCity: (q) => ipcRenderer.invoke("weather:search-city", q),
   saveSettings: (patch) => ipcRenderer.invoke("settings:save", patch),
   listSessions: () => ipcRenderer.invoke("sessions:list"),
@@ -57,9 +73,36 @@ contextBridge.exposeInMainWorld("api", {
   openFile: (p) => ipcRenderer.invoke("file:open", p),
   statFile: (p) => ipcRenderer.invoke("file:stat", p),
   getAbout: () => ipcRenderer.invoke("app:about"),
+  checkUpdate: () => ipcRenderer.invoke("app:check-update"),
+  contentUpdate: () => ipcRenderer.invoke("content:update"),
+  announceGet: () => ipcRenderer.invoke("announce:get"),
+  announceRefresh: () => ipcRenderer.invoke("announce:refresh"),
+  announceDismiss: (id) => ipcRenderer.invoke("announce:dismiss", id),
+  onAnnouncements: (cb) => {
+    const listener = (_e, payload) => cb(payload);
+    ipcRenderer.on("app:announcements", listener);
+    return () => ipcRenderer.removeListener("app:announcements", listener);
+  },
+  todosGet: () => ipcRenderer.invoke("todos:get"),
+  todosSave: (items) => ipcRenderer.invoke("todos:save", items),
+  onContentUpdated: (cb) => {
+    const listener = (_e, info) => cb(info);
+    ipcRenderer.on("app:content-updated", listener);
+    return () => ipcRenderer.removeListener("app:content-updated", listener);
+  },
+  onUpdateAvailable: (cb) => {
+    const listener = (_e, info) => cb(info);
+    ipcRenderer.on("app:update-available", listener);
+    return () => ipcRenderer.removeListener("app:update-available", listener);
+  },
   openDataDir: (p) => ipcRenderer.invoke("data:open", p),
   copyText: (text) => ipcRenderer.invoke("clipboard:write", text),
   windowCtl: (action) => ipcRenderer.invoke("window:ctl", action),
+  onMaxState: (cb) => {
+    const listener = (_e, flag) => cb(!!flag);
+    ipcRenderer.on("window:max-state", listener);
+    return () => ipcRenderer.removeListener("window:max-state", listener);
+  },
   onCloseRequest: (cb) => {
     const listener = () => cb();
     ipcRenderer.on("app:close-request", listener);

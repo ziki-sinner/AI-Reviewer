@@ -3,7 +3,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
 
-const HOME_SECTION_KEYS = ["audit", "history", "templates", "writing", "quick", "tools", "weather"];
+const HOME_SECTION_KEYS = ["audit", "history", "todo", "templates", "writing", "quick", "tools", "weather"];
 function normalizeHomeOrder(value) {
   const out = [];
   if (Array.isArray(value)) {
@@ -37,6 +37,7 @@ const DEFAULT_SETTINGS = {
   rememberTabs: true,
   homeOrder: HOME_SECTION_KEYS.slice(),
   confirmExit: true,
+  closeToTray: true,
   askAiProvider: "doubao_work",
   weatherCity: null,
   customLinks: [],
@@ -188,6 +189,7 @@ function saveSettings(dataDir, patch) {
   next.homeOrder = normalizeHomeOrder(next.homeOrder);
   delete next.homeLayout;
   next.confirmExit = next.confirmExit !== false;
+  next.closeToTray = next.closeToTray !== false;
   next.thinking = next.thinking === true;
   next.rules = Array.isArray(next.rules)
     ? next.rules

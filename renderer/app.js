@@ -212,7 +212,7 @@ function webTitleText(w) {
 function tabTitle(tab) {
   if (tab.kind === "settings") return "设置";
   if (tab.kind === "standards") return "知识库";
-  if (tab.kind === "convert") return "单位换算";
+  if (tab.kind === "convert") return "实用工具";
   if (tab.kind === "web" && tab.web) return webTitleText(tab.web);
   if (tab.fileName) return tab.fileName;
   if (tab.session && tab.session.fileName) return tab.session.fileName;
@@ -221,7 +221,7 @@ function tabTitle(tab) {
 function tabVisualState(tab) {
   if (tab.kind === "settings") return { cls: "", label: "首选项" };
   if (tab.kind === "standards") return { cls: "", label: "" };
-  if (tab.kind === "convert") return { cls: "", label: "换算" };
+  if (tab.kind === "convert") return { cls: "", label: "工具" };
   if (tab.kind === "web" && tab.web) {
     return tab.web.loading ? { cls: "running", label: "加载中" } : { cls: "done", label: "" };
   }
@@ -453,6 +453,8 @@ async function closeTab(id) {
 }
 function restoreTabView() {
   if (state.kind === "settings") {
+    loadModelDraft(cachedSettings || state.settings || {});
+    renderModelRows();
     showView("settings");
     fillSettingsFields();
     setSettingsSection(state.settingsSection || "model");
@@ -465,7 +467,7 @@ function restoreTabView() {
   }
   if (state.kind === "convert") {
     showView("convert");
-    renderConverter();
+    renderTools();
     return;
   }
   if (state.kind === "web") {
@@ -598,6 +600,30 @@ function ensureWebTabLoaded(tab) {
   if (!tab || tab.kind !== "web" || !tab.web) return;
   if (tab.web.pendingLoad) requestWebTabLoad(tab);
 }
+const DST_URL_RE = /^https:\/\/([a-z0-9-]+\.)*ehs\.ab-inbev\.cn(\/|$)/i;
+function isDstWeb(w) {
+  return !!(w && (w.key === "dst" || DST_URL_RE.test(String(w.url || ""))));
+}
+function renderDstExtBtn() {
+  const btn = $("btnDstExt");
+  if (!btn) return;
+  const tab = activeWebTab();
+  const show = !!(tab && tab.web && isDstWeb(tab.web));
+  btn.hidden = !show;
+  if (!show) return;
+  if (!btn.__dstBound) {
+    btn.__dstBound = true;
+    btn.addEventListener("click", () => {
+      const t = activeWebTab();
+      if (!t || !t.web || !api.dstCmd) return;
+      api.dstCmd(t.id, "ext-toggle").catch(() => {});
+    });
+  }
+  const s = shared.dstScripts || { autofill: true, factorySwitch: true, templates: true, batchInspect: true, batchTalk: true };
+  const keys = ["autofill", "factorySwitch", "templates", "batchInspect", "batchTalk"];
+  const anyOn = keys.some((k) => s[k] !== false);
+  btn.title = "DST 脚本扩展" + (anyOn ? "：管理自动填写 / 工厂切换 / 表单模板等脚本" : "（全部脚本已关闭）");
+}
 function renderWebChrome() {
   const tab = activeWebTab();
   if (!tab || !tab.web) return;
@@ -624,11 +650,28 @@ function renderWebChrome() {
     reload.innerHTML = w.loading ? WEB_STOP_SVG : WEB_RELOAD_SVG;
   }
   const tip = $("webPlaceholderText");
-  if (tip) tip.textContent = w.loading ? "正在加载页面…" : w.pendingLoad ? "点一下刷新按钮加载页面" : "页面准备中…";
+  const host = $("webHost");
+  const ph = host ? host.querySelector(".wb-web-placeholder") : null;
+  if (ph) {
+    // 页面已加载完成时，占位层只是被菜单/抽屉等临时遮挡，不能再显示“正在加载”转圈
+    ph.hidden = !!(w.ready && !w.loading && !w.error);
+    const sp = ph.querySelector(".wb-spinner");
+    if (sp) sp.style.display = w.loading && !w.error ? "" : "none";
+  }
+  if (tip) {
+    tip.textContent = w.error
+      ? "页面未能打开，可点一下刷新重试"
+      : w.loading
+        ? "正在加载页面…"
+        : w.pendingLoad
+          ? "点一下刷新按钮加载页面"
+          : "页面准备中…";
+  }
   const feed = $("btnWebFeed");
   if (feed) feed.hidden = !w.feedRules;
   const pop = $("btnWebPopout");
   if (pop) pop.hidden = !!w.feedRules;
+  renderDstExtBtn();
   renderTabs();
 }
 
@@ -649,12 +692,16 @@ function openProviderTab(key, opts) {
   const meta =
     HOME_QUICK_LINKS.find((x) => x.key === key) ||
     PROVIDER_QUICK_LINKS.find((x) => x.key === key) ||
-    (key === "forum" ? { key: "forum", name: "安全论坛" } : { key, name: "模型平台" });
+    (key === "forum"
+      ? { key: "forum", name: "安全论坛" }
+      : key === "promo"
+        ? { key: "promo", name: "百威温州宣传页" }
+        : { key, name: "模型平台" });
   if (!api.webTabOpen) {
     api.openProviderLink(key).catch((e) => toast("打开页面失败：" + errMsg(e)));
     return;
   }
-  const exists = shared.tabs.find((t) => t.kind === "web" && t.web && t.web.key === meta.key);
+  const exists = opts.newTab ? null : shared.tabs.find((t) => t.kind === "web" && t.web && t.web.key === meta.key);
   if (exists) {
     if (exists.web && exists.web.pendingLoad) {
       if (opts.url && exists.web.url !== opts.url) exists.web.url = opts.url;
@@ -721,6 +768,26 @@ async function popoutWebTab() {
 
 function initWebTabBridge() {
   if (!api.webTabOpen) return;
+  if (api.dstGetState) {
+    api
+      .dstGetState()
+      .then((r) => {
+        if (r && r.scripts) shared.dstScripts = r.scripts;
+        renderDstExtBtn();
+      })
+      .catch(() => {});
+  }
+  if (api.onDstScripts) {
+    api.onDstScripts((scripts) => {
+      if (scripts) shared.dstScripts = scripts;
+      renderDstExtBtn();
+    });
+  }
+  if (api.onDstNotice) {
+    api.onDstNotice((p) => {
+      if (p && p.text) toast(p.text);
+    });
+  }
   api.onWebTabEvent((evt) => {
     if (evt.type === "feed") {
       if (evt.message) toast(evt.message);
@@ -1869,6 +1936,14 @@ function syncExportModifiedUI(tab) {
   }
   const edit = $("btnExportModified");
   if (edit) edit.disabled = !n || busy;
+  const hasIssues = (tab.issues || []).length > 0;
+  const commentedTop = $("btnExportCommentedTop");
+  if (commentedTop) {
+    commentedTop.hidden = !hasIssues;
+    commentedTop.disabled = !hasIssues || busy;
+  }
+  const commentedEdit = $("btnExportCommented");
+  if (commentedEdit) commentedEdit.disabled = !hasIssues || busy;
 }
 
 function renderRoundDiff(s) {
@@ -2462,6 +2537,7 @@ function renderEditor() {
       <span id="etStatus" class="wb-et-status"></span>
       <button id="btnEditReset" class="wb-btn" type="button"${n ? "" : " disabled"}>放弃全部修改</button>
       <button id="btnExportModified" class="wb-btn primary" type="button"${n && !busy ? "" : " disabled"}>导出修改后的 Excel</button>
+      <button id="btnExportCommented" class="wb-btn" type="button"${(tab.issues || []).length && !busy ? "" : " disabled"}>导出批注版 Excel</button>
       <button id="btnReauditRun" class="wb-btn primary" type="button"${busy ? " disabled" : ""}>重新审核${!sameOverrides(tab.overrides || {}, tab.reviewedOverrides || {}) && n ? `（${n} 处修改）` : ""}</button>
     </div>
   </div>`;
@@ -3025,6 +3101,21 @@ async function exportModifiedExcel() {
   }
 }
 
+async function exportCommentedExcel() {
+  const tab = state;
+  if (!tab.session || !tab.session.id) return;
+  if (!(tab.issues || []).length) {
+    toast("当前没有审核问题可写入批注");
+    return;
+  }
+  try {
+    const out = await api.exportCommentedWorkbook(tab.session.id);
+    if (out) toast("已导出批注版 Excel：" + out);
+  } catch (e) {
+    toast("导出失败：" + errMsg(e));
+  }
+}
+
 /* ---------------- history ---------------- */
 function gradePillClass(grade) {
   return "wb-grade-pill g-" + gradeClassOf(grade);
@@ -3371,10 +3462,58 @@ async function downloadTemplateById(id, btn) {
 
 /* ---------------- event wiring ---------------- */
 function bindEvents() {
+  const setMaxUI = (max) => {
+    const b = $("winMax");
+    if (!b) return;
+    b.classList.toggle("is-max", !!max);
+    b.title = max ? "向下还原" : "最大化";
+  };
   $("winMin").onclick = () => api.windowCtl("min");
-  $("winMax").onclick = () => api.windowCtl("max");
-  $("winClose").onclick = () => requestAppExit();
+  $("winMax").onclick = () => api.windowCtl("max").then((r) => {
+    if (r && typeof r.maximized === "boolean") setMaxUI(r.maximized);
+  }).catch(() => {});
+  if (api.onMaxState) api.onMaxState(setMaxUI);
+  api.windowCtl("state").then((r) => {
+    if (r && typeof r.maximized === "boolean") setMaxUI(r.maximized);
+  }).catch(() => {});
+  $("winClose").onclick = () => {
+    const toTray = !cachedSettings || cachedSettings.closeToTray !== false;
+    if (toTray) {
+      if (api.windowCtl) api.windowCtl("hide").catch(() => {});
+    } else {
+      requestAppExit();
+    }
+  };
   if (api.onCloseRequest) api.onCloseRequest(() => requestAppExit());
+  if ($("btnCheckUpdate")) {
+    $("btnCheckUpdate").onclick = checkUpdateManual;
+    $("btnGotoUpdate").onclick = () => {
+      if (updateInfo && updateInfo.url && api.openExternalUrl) api.openExternalUrl(updateInfo.url);
+    };
+    if (api.onUpdateAvailable) {
+      api.onUpdateAvailable((info) => {
+        if (!info || !info.latest) return;
+        const notes = info.notes ? "（" + String(info.notes).replace(/\s+/g, " ").slice(0, 60) + "）" : "";
+        setUpdateStatus("发现新版本 v" + info.latest + "，当前 v" + (info.current || "") + notes, "new", info.url || "");
+        toast("发现新版本 v" + info.latest + "，可在「设置 → 关于」查看并下载");
+      });
+    }
+  }
+  if ($("btnCheckContent")) {
+    $("btnCheckContent").onclick = contentUpdateManual;
+    if (api.onContentUpdated) {
+      api.onContentUpdated((info) => {
+        if (!info) return;
+        const parts = [];
+        if (info.knowledge && info.knowledge.updated) parts.push("知识库已更新 " + info.knowledge.updated + " 个文件");
+        if (info.templates && info.templates.updated) parts.push("模板库已更新 " + info.templates.updated + " 个文件");
+        if (!parts.length) return;
+        setContentStatus(parts.join("，") + "（版本 " + ((info.knowledge && info.knowledge.version) || (info.templates && info.templates.version) || "-") + "）", "new");
+        toast(parts.join("，"));
+        if (info.templates && info.templates.updated) initTemplates();
+      });
+    }
+  }
   $("btnHistory").onclick = openHistory;
   $("btnCloseHistory").onclick = closeHistory;
   $("confirmCancel").onclick = () => closeConfirm(false);
@@ -3463,7 +3602,7 @@ function bindEvents() {
         return;
       }
       const eng = HOME_SEARCH_ENGINES[homeSearchEngine] || HOME_SEARCH_ENGINES.bing;
-      openProviderTab(homeSearchEngine, { url: eng.query(q), name: eng.name + " 搜索" });
+      openProviderTab(homeSearchEngine, { url: eng.query(q), name: eng.name + " 搜索", newTab: true });
       if (input) input.value = "";
     });
   }
@@ -3566,6 +3705,10 @@ function bindEvents() {
       exportModifiedExcel();
       return;
     }
+    if (e.target.closest("#btnExportCommented")) {
+      exportCommentedExcel();
+      return;
+    }
   });
   $("editWrap").addEventListener("input", onEditorInput);
   $("editWrap").addEventListener("focusin", onEditorFocusIn);
@@ -3579,6 +3722,8 @@ function bindEvents() {
   $("btnExportHtml").onclick = () => doExport("html");
   const exportModTop = $("btnExportModifiedTop");
   if (exportModTop) exportModTop.onclick = () => exportModifiedExcel();
+  const exportCmtTop = $("btnExportCommentedTop");
+  if (exportCmtTop) exportCmtTop.onclick = () => exportCommentedExcel();
   $("btnCopyAll").onclick = () => copyText(buildAllIssuesText(), "已复制全部问题清单");
   $("btnShowRaw").onclick = () => setModelPanelVisible($("modelPanel").hidden);
   $("btnModelScrollBottom").onclick = () => {
@@ -3759,7 +3904,7 @@ const PROVIDER_QUICK_LINKS = [
   { key: "minimax", name: "MiniMax", desc: "获取 API Key", icon: "assets/providers/minimax.png" },
   { key: "openrouter", name: "OpenRouter", desc: "获取 API Key", icon: "assets/providers/openrouter.png" }
 ];
-const SETTING_TITLES = { model: "模型接口", prompt: "附加审核要求", misc: "其他", about: "关于", feedback: "反馈与作者", thanks: "致谢" };
+const SETTING_TITLES = { model: "模型接口", prompt: "附加审核要求", misc: "通用", about: "关于", feedback: "支持与反馈" };
 const HOME_QUICK_LINKS = [
   { key: "workbuddy", name: "WorkBuddy", url: "https://www.workbuddy.cn/app", feedRules: true },
   { key: "doubao_work", name: "豆包", url: "https://www.doubao.com/", feedRules: true },
@@ -4240,6 +4385,8 @@ function fillSettingsFields() {
   if (rt) rt.checked = s.rememberTabs !== false;
   const ce = $("setConfirmExit");
   if (ce) ce.checked = s.confirmExit !== false;
+  const ctt = $("setCloseToTray");
+  if (ctt) ctt.value = s.closeToTray === false ? "quit" : "tray";
   const ap = $("setAskAiProvider");
   if (ap) ap.value = s.askAiProvider === "workbuddy" ? "workbuddy" : "doubao_work";
   updateSelAiLabel();
@@ -4267,6 +4414,94 @@ async function loadAbout() {
     $("aboutData").textContent = a.dataDir || "-";
   } catch (e) {
     toast("读取应用信息失败：" + errMsg(e));
+  }
+}
+
+let updateInfo = null;
+function setUpdateStatus(text, cls, url) {
+  const st = $("updateStatus");
+  const go = $("btnGotoUpdate");
+  if (st) {
+    st.textContent = text || "";
+    st.className = "upd-status" + (cls ? " " + cls : "");
+  }
+  if (go) go.hidden = !url;
+  updateInfo = url ? { url } : null;
+}
+function setContentStatus(text, cls) {
+  const st = $("contentStatus");
+  if (!st) return;
+  st.textContent = text || "";
+  st.className = "upd-status" + (cls ? " " + cls : "");
+}
+async function contentUpdateManual() {
+  const btn = $("btnCheckContent");
+  if (!api.contentUpdate || (btn && btn.disabled)) return;
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "检查中…";
+  }
+  setContentStatus("正在检查并下载…", "");
+  try {
+    const r = await api.contentUpdate();
+    if (!r || !r.ok) {
+      setContentStatus(r && r.configured === false ? "暂时无法检查更新，请稍后再试" : "检查失败：" + ((r && r.message) || "网络异常"), "err");
+      return;
+    }
+    const k = r.knowledge || {};
+    const t = r.templates || {};
+    const parts = [];
+    const errs = [];
+    if (k.error) errs.push("知识库失败：" + k.error);
+    else if (k.updated) parts.push("知识库已更新 " + k.updated + " 个文件");
+    else parts.push("知识库已是最新");
+    if (t.error) errs.push("模板库失败：" + t.error);
+    else if (t.updated) parts.push("模板库已更新 " + t.updated + " 个文件");
+    else parts.push("模板库已是最新");
+    const hasUpdate = !!(k.updated || t.updated);
+    const text = parts.join("，") + (errs.length ? "；" + errs.join("；") : "");
+    setContentStatus(text, errs.length ? "err" : hasUpdate ? "new" : "ok");
+    if (hasUpdate) {
+      toast(parts.join("，"));
+      if (t.updated) initTemplates();
+    }
+  } catch (e) {
+    setContentStatus("检查失败：" + errMsg(e), "err");
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = "检查内容更新";
+    }
+  }
+}
+async function checkUpdateManual() {
+  const btn = $("btnCheckUpdate");
+  if (!api.checkUpdate || (btn && btn.disabled)) return;
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "检查中…";
+  }
+  setUpdateStatus("正在检查…", "", "");
+  try {
+    const r = await api.checkUpdate();
+    if (!r || !r.ok) {
+      const msg = r && r.configured === false ? "暂时无法检查更新，请稍后再试" : "检查失败：" + ((r && r.message) || "网络异常");
+      setUpdateStatus(msg, "err", "");
+      return;
+    }
+    if (r.hasUpdate) {
+      const notes = r.notes ? "（" + String(r.notes).replace(/\s+/g, " ").slice(0, 80) + "）" : "";
+      setUpdateStatus("发现新版本 v" + r.latest + "，当前 v" + r.current + notes, "new", r.url || "");
+    } else {
+      setUpdateStatus("已是最新版本（v" + r.current + "）", "ok", "");
+    }
+  } catch (e) {
+    setUpdateStatus("检查失败：" + errMsg(e), "err", "");
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = "检查更新";
+    }
   }
 }
 
@@ -4417,7 +4652,7 @@ function bindSettingsEvents() {
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") closeModelMenu();
   });
-  $("btnCloseSettings").onclick = closeSettings;
+  if ($("btnCloseSettings")) $("btnCloseSettings").onclick = closeSettings;
   document.querySelectorAll(".snav-item[data-sec]").forEach((btn) => {
     btn.onclick = () => setSettingsSection(btn.dataset.sec);
   });
@@ -4454,6 +4689,19 @@ function bindSettingsEvents() {
         await clearSavedTabs();
         toast("已关闭：退出后不再记住标签页");
       }
+    };
+  }
+  const ctt = $("setCloseToTray");
+  if (ctt) {
+    ctt.onchange = async () => {
+      const toTray = ctt.value !== "quit";
+      const ok = await persistSettings({ closeToTray: toTray });
+      if (!ok) {
+        ctt.value = cachedSettings.closeToTray === false ? "quit" : "tray";
+        return;
+      }
+      ctt.value = cachedSettings.closeToTray === false ? "quit" : "tray";
+      toast(toTray ? "关闭窗口时将最小化到托盘" : "关闭窗口时将直接退出应用");
     };
   }
   const ce = $("setConfirmExit");
@@ -4504,7 +4752,10 @@ function bindSettingsEvents() {
       api.openExternalUrl(PROJECT_REPO_URL).catch((e) => toast("打开项目地址失败：" + errMsg(e)));
     };
   }
-  $("btnOpenForum").onclick = () => openQuickLinkByMode("forum");
+  const btnOpenForum = $("btnOpenForum");
+  if (btnOpenForum) btnOpenForum.onclick = () => openQuickLinkByMode("forum");
+  const btnOpenPromo = $("btnOpenPromo");
+  if (btnOpenPromo) btnOpenPromo.onclick = () => openProviderTab("promo");
   bindModelModal();
 }
 
@@ -4515,6 +4766,8 @@ let stdManual = null;
 let stdPromise = null;
 let stdLoadError = "";
 let stdSearchTimer = null;
+const STD_PAGE_SIZE = 60;
+const STD_MORE_STEP = 240;
 
 function stdState() {
   if (!state.std) state.std = { query: "", cat: "all", open: new Set() };
@@ -4631,6 +4884,9 @@ function renderStandardsView() {
       .join("");
 
   const results = matchedAll.filter((r) => st.cat === "all" || r.entry.cat === st.cat);
+  const listKey = query + "|" + st.cat;
+  if (st.limitKey !== listKey) { st.limitKey = listKey; st.limit = STD_PAGE_SIZE; }
+  const shown = results.slice(0, st.limit || STD_PAGE_SIZE);
   const curCat = meta.categories.find((c) => c.key === st.cat) || meta.categories[0];
   if (!query) {
     $("stdSummary").innerHTML = `<span class="std-sum-cat">${esc(curCat.name)}</span><span class="std-sum-dot">·</span><span class="std-sum-count">共 ${results.length} 条</span>`;
@@ -4655,7 +4911,7 @@ function renderStandardsView() {
   }
 
   const terms = query ? StdCore.highlightTerms(query) : [];
-  const cards = results
+  const cards = shown
     .map(({ entry: e }) => {
       const hits = terms.length ? StdCore.hitSnippets(e, terms, 2) : [];
       const isSearch = !!query;
@@ -4687,7 +4943,11 @@ function renderStandardsView() {
       </article>`;
     })
     .join("");
-  $("stdResults").innerHTML = `<div class="std-list-inner">${cards}</div>`;
+  const moreHtml =
+    results.length > shown.length
+      ? `<div class="std-more"><button type="button" class="wb-btn small" data-std-more="1">显示更多（已显示 ${shown.length} / 共 ${results.length} 条）</button></div>`
+      : "";
+  $("stdResults").innerHTML = `<div class="std-list-inner">${cards}${moreHtml}</div>`;
 }
 function toggleStdCard(id) {
   if (!id) return;
@@ -4777,6 +5037,12 @@ function bindStandardsEvents() {
       renderStandardsView();
       const rr = $("stdResults");
       if (rr) rr.scrollTop = 0;
+      return;
+    }
+    if (target.closest("[data-std-more]")) {
+      const st = stdState();
+      st.limit = (st.limit || STD_PAGE_SIZE) + STD_MORE_STEP;
+      renderStandardsView();
       return;
     }
     const toggleBtn = target.closest("[data-std-toggle]");
@@ -4892,13 +5158,13 @@ async function clearSavedTabs() {
   } catch {}
 }
 
-const WEB_TAB_KEYS = new Set([...HOME_QUICK_LINKS.map((x) => x.key), ...PROVIDER_QUICK_LINKS.map((x) => x.key), "forum"]);
+const WEB_TAB_KEYS = new Set([...HOME_QUICK_LINKS.map((x) => x.key), ...PROVIDER_QUICK_LINKS.map((x) => x.key), "forum", "promo"]);
 
 function webTabMetaFor(key) {
   return (
     HOME_QUICK_LINKS.find((x) => x.key === key) ||
     PROVIDER_QUICK_LINKS.find((x) => x.key === key) ||
-    (key === "forum" ? { key: "forum", name: "安全论坛" } : null)
+    (key === "forum" ? { key: "forum", name: "安全论坛" } : key === "promo" ? { key: "promo", name: "百威温州宣传页" } : null)
   );
 }
 
@@ -5345,7 +5611,7 @@ function ensureConvertTabCat() {
   if (!ConvertCore.CATEGORIES.some((c) => c.key === state.convert.cat)) state.convert.cat = "temperature";
   return state.convert.cat;
 }
-function openConverterTab(cat) {
+function openConverterTab(cat, toolsTab) {
   let tab = shared.tabs.find((t) => t.kind === "convert");
   if (!tab) {
     tab = createTabState();
@@ -5353,10 +5619,16 @@ function openConverterTab(cat) {
     tab.view = "convert";
     tab.tabState = "convert";
     tab.convert = { cat: cat || "temperature" };
+    tab.toolsTab = toolsTab || "convert";
     shared.tabs.push(tab);
     renderTabs();
-  } else if (cat && tab.convert) {
-    tab.convert.cat = cat;
+  } else {
+    if (cat) {
+      if (!tab.convert) tab.convert = { cat };
+      tab.convert.cat = cat;
+      if (!toolsTab) tab.toolsTab = "convert";
+    }
+    if (toolsTab) tab.toolsTab = toolsTab;
   }
   switchTab(tab.id);
   scheduleSaveTabs();
@@ -5636,9 +5908,181 @@ function renderConverter() {
   if (cat === "concentration") renderConcPanel(panel);
   else renderLinearConvert(panel, cat);
 }
+/* ---------------- 实用工具：法律法规查询 ---------------- */
+const LAW_SITES = [
+  {
+    group: "综合法律法规",
+    items: [
+      { name: "国家法律法规数据库", desc: "全国人大 · 法律、行政法规、地方性法规、司法解释", url: "https://flk.npc.gov.cn/" },
+      { name: "中国政府网 · 政策文件库", desc: "国务院政策文件、部门规章与规范性文件", url: "https://www.gov.cn/zhengce/" }
+    ]
+  },
+  {
+    group: "安全与应急",
+    items: [
+      { name: "应急管理部", desc: "安全生产法律法规、部门规章、标准与事故通报", url: "https://www.mem.gov.cn/" },
+      { name: "国家消防救援局", desc: "消防法规、技术标准与消防信息公开", url: "https://www.119.gov.cn/" }
+    ]
+  },
+  {
+    group: "生态环境",
+    items: [
+      { name: "生态环境部", desc: "环保法律法规、排放标准、环评与排污许可", url: "https://www.mee.gov.cn/" }
+    ]
+  },
+  {
+    group: "职业健康与标准",
+    items: [
+      { name: "国家卫生健康委", desc: "职业病防治法规、职业健康标准", url: "http://www.nhc.gov.cn/" },
+      { name: "国家标准全文公开系统", desc: "GB / GB/T 国家标准全文查询", url: "https://openstd.samr.gov.cn/" },
+      { name: "全国标准信息公共服务平台", desc: "国家标准、行业标准、地方标准目录查询", url: "https://std.samr.gov.cn/" }
+    ]
+  },
+  {
+    group: "特种设备",
+    items: [
+      { name: "国家市场监督管理总局", desc: "特种设备安全法规、气瓶与起重机械等监管信息", url: "https://www.samr.gov.cn/" }
+    ]
+  },
+  {
+    group: "浙江地方",
+    items: [
+      { name: "浙江省应急管理厅", desc: "浙江省安全生产法规、地方标准与通知", url: "https://yjt.zj.gov.cn/" },
+      { name: "浙江省生态环境厅", desc: "浙江省环保法规、排放标准与政策", url: "https://sthjt.zj.gov.cn/" }
+    ]
+  }
+];
+
+function renderTools() {
+  const toolsTab = state.toolsTab === "law" ? "law" : "convert";
+  const tabsBox = $("toolsTabs");
+  if (tabsBox) {
+    tabsBox.querySelectorAll("[data-tools-tab]").forEach((b) => {
+      b.classList.toggle("active", b.dataset.toolsTab === toolsTab);
+    });
+  }
+  const body = $("convertBody");
+  const law = $("lawPanel");
+  const reset = $("btnConvertReset");
+  if (body) body.hidden = toolsTab !== "convert";
+  if (law) law.hidden = toolsTab !== "law";
+  if (reset) reset.hidden = toolsTab !== "convert";
+  if (toolsTab === "law") renderLawPanel();
+  else renderConverter();
+}
+function renderLawPanel() {
+  const box = $("lawSites");
+  if (!box || box.dataset.rendered) return;
+  box.innerHTML = LAW_SITES.map(
+    (g) =>
+      `<div class="wb-law-group"><div class="wb-law-group-title">${esc(g.group)}</div><div class="wb-law-grid">` +
+      g.items
+        .map(
+          (s) =>
+            `<button type="button" class="wb-law-card" data-law-url="${esc(s.url)}">` +
+            `<span class="wb-law-card-main">` +
+            `<span class="wb-law-card-name">${esc(s.name)}</span>` +
+            `<span class="wb-law-card-desc">${esc(s.desc)}</span>` +
+            `<span class="wb-law-card-host">${esc(s.url.replace(/^https?:\/\//i, "").replace(/\/.*$/, ""))}</span>` +
+            `</span>` +
+            `<svg class="wb-law-card-go" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 4h6v6"/><path d="M20 4 10 14"/><path d="M18 14v5a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2h5"/></svg>` +
+            `</button>`
+        )
+        .join("") +
+      `</div></div>`
+  ).join("");
+  box.dataset.rendered = "1";
+}
+function openLawSiteTab(url, title, forceNew) {
+  if (!api.webTabOpen) {
+    if (api.openExternalUrl) api.openExternalUrl(url).catch((e) => toast("打开官网失败：" + errMsg(e)));
+    else toast("当前版本不支持内嵌网页");
+    return;
+  }
+  const exists = forceNew ? null : shared.tabs.find((t) => t.kind === "web" && t.web && t.web.url === url);
+  if (exists) {
+    switchTab(exists.id);
+    return;
+  }
+  const tab = createTabState();
+  tab.kind = "web";
+  tab.view = "web";
+  tab.tabState = "web";
+  tab.web = {
+    key: "custom",
+    name: title || "法律法规",
+    title: title || "法律法规",
+    url,
+    loading: true,
+    loaded: true,
+    pendingLoad: false,
+    canBack: false,
+    canForward: false,
+    ready: false,
+    error: "",
+    feedRules: false
+  };
+  shared.tabs.push(tab);
+  switchTab(tab.id);
+  scheduleSaveTabs();
+  api.webTabOpen(tab.id, "custom", { url, title: tab.web.title }).catch((e) => {
+    if (tab.closed) return;
+    tab.web.error = "页面打开失败：" + errMsg(e);
+    tab.web.loading = false;
+    if (state === tab) renderWebChrome();
+    else renderTabs();
+  });
+}
+
 function bindConverterEvents() {
   const openBtn = $("btnOpenConverter");
   if (openBtn) openBtn.addEventListener("click", () => openConverterTab("temperature"));
+  const toolsTabs = $("toolsTabs");
+  if (toolsTabs) {
+    toolsTabs.addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-tools-tab]");
+      if (!btn) return;
+      state.toolsTab = btn.dataset.toolsTab === "law" ? "law" : "convert";
+      renderTools();
+      scheduleSaveTabs();
+    });
+  }
+  const lawSites = $("lawSites");
+  if (lawSites) {
+    lawSites.addEventListener("click", (e) => {
+      const card = e.target.closest("[data-law-url]");
+      if (!card) return;
+      const kwEl = $("lawKeyword");
+      const kw = kwEl ? kwEl.value.trim() : "";
+      if (kw) copyText(kw, "关键词已复制，进官网后粘贴搜索");
+      const nameEl = card.querySelector(".wb-law-card-name");
+      openLawSiteTab(card.dataset.lawUrl, nameEl ? nameEl.textContent : "");
+    });
+  }
+  const btnLawBing = $("btnLawBing");
+  const btnLawBaidu = $("btnLawBaidu");
+  const lawKeyword = $("lawKeyword");
+  const runLawSearch = (buildUrl) => {
+    const kw = lawKeyword ? lawKeyword.value.trim() : "";
+    if (!kw) {
+      toast("先输入关键词");
+      if (lawKeyword) lawKeyword.focus();
+      return;
+    }
+    openLawSiteTab(buildUrl(kw), "法规搜索：" + kw, true);
+  };
+  const runLawBaidu = () => runLawSearch((kw) => "https://www.baidu.com/s?wd=" + encodeURIComponent(kw + " 法规 标准"));
+  const runLawBing = () => runLawSearch((kw) => "https://www.bing.com/search?q=" + encodeURIComponent(kw + " 法规 标准 官方"));
+  if (btnLawBaidu) btnLawBaidu.addEventListener("click", runLawBaidu);
+  if (btnLawBing) btnLawBing.addEventListener("click", runLawBing);
+  if (lawKeyword) {
+    lawKeyword.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        runLawBaidu();
+      }
+    });
+  }
   const cats = $("convertCats");
   if (cats) {
     cats.addEventListener("click", (e) => {
@@ -5977,7 +6421,7 @@ async function loadWeather(force) {
     if (force) wxState.pendingForce = true;
     return;
   }
-  if (!force && wxState.data && Date.now() - wxState.lastAt < 10 * 60 * 1000) {
+  if (!force && wxState.data && Date.now() - wxState.lastAt < 2 * 60 * 60 * 1000) {
     renderWeather();
     return;
   }
@@ -5985,7 +6429,7 @@ async function loadWeather(force) {
   wxState.error = "";
   renderWeather();
   try {
-    const res = await api.weatherGet();
+    const res = await api.weatherGet(!!force);
     if (res && res.ok && Array.isArray(res.days)) {
       wxState.data = res;
       wxState.lastAt = Date.now();
@@ -6141,12 +6585,13 @@ function initWeather() {
   if (wxState.timer) clearInterval(wxState.timer);
   wxState.timer = setInterval(() => {
     if (!document.hidden) loadWeather(false);
-  }, 30 * 60 * 1000);
+  }, 5 * 60 * 1000);
 }
 
 /* ---------------- 划词工具条 ---------------- */
 let selPayload = null;
 let selShowTimer = null;
+let selLastPoint = null;
 
 function askAiProviderKey() {
   return cachedSettings && cachedSettings.askAiProvider === "workbuddy" ? "workbuddy" : "doubao_work";
@@ -6166,7 +6611,28 @@ function hideSelectionBar() {
   if (bar) bar.hidden = true;
   selPayload = null;
 }
-function captureSelectionForBar() {
+function captureSelectionForBar(point, target) {
+  // 修改说明书模式：文字都在 textarea 里，window.getSelection 取不到，需走 selectionStart/End
+  const editWrap = $("editWrap");
+  const isEditArea = (n) => !!(n && n.tagName === "TEXTAREA" && n.classList && n.classList.contains("wb-ef-input"));
+  const ae = document.activeElement;
+  const ta = isEditArea(ae) ? ae : (isEditArea(target) ? target : null);
+  if (ta && editWrap && !editWrap.hidden) {
+    const s = ta.selectionStart;
+    const e = ta.selectionEnd;
+    if (typeof s === "number" && typeof e === "number" && e > s) {
+      const text = String(ta.value || "").slice(s, e).replace(/\u00a0/g, " ").trim();
+      if (!text) return null;
+      let rect;
+      if (point && typeof point.x === "number") {
+        rect = { left: point.x, top: point.y, bottom: point.y, width: 0, height: 0 };
+      } else {
+        const r = ta.getBoundingClientRect();
+        rect = { left: r.left + r.width / 2, top: r.top + 24, bottom: r.top + 24, width: 0, height: 0 };
+      }
+      return { text: text.slice(0, 4000), context: "edit", rect };
+    }
+  }
   const sel = window.getSelection && window.getSelection();
   if (!sel || !sel.rangeCount || sel.isCollapsed) return null;
   const text = String(sel.toString() || "").replace(/\u00a0/g, " ").trim();
@@ -6211,10 +6677,10 @@ function showSelectionBar(payload) {
   bar.style.left = Math.round(left) + "px";
   bar.style.top = Math.round(top) + "px";
 }
-function evaluateSelectionBar() {
+function evaluateSelectionBar(point, target) {
   clearTimeout(selShowTimer);
   selShowTimer = setTimeout(() => {
-    const p = captureSelectionForBar();
+    const p = captureSelectionForBar(point, target);
     if (p) showSelectionBar(p);
     else hideSelectionBar();
   }, 0);
@@ -6258,7 +6724,7 @@ async function askAiWithText(text) {
 function searchBingWithText(text) {
   const q = String(text || "").replace(/\s+/g, " ").trim().slice(0, 180);
   if (!q) return;
-  openProviderTab("bing", { url: "https://www.bing.com/search?q=" + encodeURIComponent(q), name: "必应搜索" });
+  openProviderTab("bing", { url: "https://www.bing.com/search?q=" + encodeURIComponent(q), name: "必应搜索", newTab: true });
 }
 async function searchKnowledgeWithText(text) {
   const raw = String(text || "").replace(/\s+/g, " ").trim().slice(0, 200);
@@ -6302,14 +6768,17 @@ function bindSelectionBar() {
   });
   document.addEventListener("mouseup", (e) => {
     if (e.target && e.target.closest && e.target.closest("#selBar")) return;
-    evaluateSelectionBar();
+    selLastPoint = { x: e.clientX, y: e.clientY };
+    evaluateSelectionBar(selLastPoint, e.target);
   });
   document.addEventListener("keyup", (e) => {
     if (e.key === "Escape") {
       hideSelectionBar();
       return;
     }
-    if (e.shiftKey || e.key === "Shift") evaluateSelectionBar();
+    if (e.shiftKey || e.key === "Shift" || e.key === "ArrowLeft" || e.key === "ArrowRight" || e.key === "ArrowUp" || e.key === "ArrowDown") {
+      evaluateSelectionBar(null, e.target);
+    }
   });
   document.addEventListener("mousedown", (e) => {
     if (e.target && e.target.closest && e.target.closest("#selBar")) return;
@@ -6320,8 +6789,426 @@ function bindSelectionBar() {
   updateSelAiLabel();
 }
 
+/* ---------------- 首页：日程与待办 ---------------- */
+const WEEK_CN = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
+let todoSaveTimer = null;
+let todoCalTimer = null;
+const calState = { y: new Date().getFullYear(), m: new Date().getMonth(), sel: "", holidays: {}, events: {}, calOk: false, slideDir: "" };
+const LUNAR_FMT = (() => {
+  try {
+    return new Intl.DateTimeFormat("zh-CN-u-ca-chinese", { year: "numeric", month: "long", day: "numeric" });
+  } catch {
+    return null;
+  }
+})();
+const LUNAR_DAY_NAMES = ["初一", "初二", "初三", "初四", "初五", "初六", "初七", "初八", "初九", "初十", "十一", "十二", "十三", "十四", "十五", "十六", "十七", "十八", "十九", "二十", "廿一", "廿二", "廿三", "廿四", "廿五", "廿六", "廿七", "廿八", "廿九", "三十"];
+const lunarCache = new Map();
+function lunarLabel(d) {
+  if (!LUNAR_FMT) return "";
+  const key = d.getFullYear() + "-" + d.getMonth() + "-" + d.getDate();
+  if (lunarCache.has(key)) return lunarCache.get(key);
+  let out = "";
+  try {
+    const parts = LUNAR_FMT.formatToParts(d);
+    let monthName = "";
+    let dayNum = 0;
+    for (const p of parts) {
+      if (p.type === "month") monthName = String(p.value || "");
+      else if (p.type === "day") dayNum = Number(String(p.value || "").replace(/[^\d]/g, ""));
+    }
+    const shortMonth = monthName.replace("十一月", "冬月").replace("十二月", "腊月");
+    if (dayNum === 1) out = shortMonth;
+    else if (dayNum >= 1 && dayNum <= 30) out = LUNAR_DAY_NAMES[dayNum - 1];
+  } catch {
+    out = "";
+  }
+  lunarCache.set(key, out);
+  return out;
+}
+function ensureHolidays(years) {
+  if (!api.holidaysGet) return Promise.resolve();
+  return api
+    .holidaysGet(years || [calState.y])
+    .then((r) => {
+      if (r && r.ok && r.years && typeof r.years === "object") {
+        for (const y of Object.keys(r.years)) {
+          if (r.years[y] && typeof r.years[y] === "object") Object.assign(calState.holidays, r.years[y]);
+        }
+        renderCalendar();
+      }
+    })
+    .catch(() => {});
+}
+function updateCalSource(text) {
+  const el = $("calSource");
+  if (!el) return;
+  el.textContent = text || "";
+  el.title = text || "";
+}
+function loadWindowsCalendar(force) {
+  if (!api.calGet) return Promise.resolve();
+  return api
+    .calGet(!!force)
+    .then((r) => {
+      calState.events = {};
+      if (r && r.ok && Array.isArray(r.items)) {
+        for (const it of r.items) {
+          if (!it || !it.date) continue;
+          (calState.events[it.date] = calState.events[it.date] || []).push(it);
+        }
+        calState.calOk = true;
+        updateCalSource("Windows 本地日历已读取 " + (r.items.length || 0) + " 条");
+      } else {
+        calState.calOk = false;
+        updateCalSource(r && r.error ? "Windows 日历暂不可用" : "");
+      }
+    })
+    .catch(() => {
+      calState.calOk = false;
+      updateCalSource("Windows 日历暂不可用");
+    });
+}
+function renderCalFilter() {
+  const bar = $("calFilterBar");
+  if (!bar) return;
+  if (!calState.sel) {
+    bar.hidden = true;
+    bar.textContent = "";
+    return;
+  }
+  bar.hidden = false;
+  bar.innerHTML = "";
+  const m = calState.sel.match(/^\d{4}-(\d{2})-(\d{2})$/);
+  const label = m ? Number(m[1]) + "月" + Number(m[2]) + "日的待办" : calState.sel + " 的待办";
+  const h = calState.holidays[calState.sel];
+  const sp = document.createElement("span");
+  sp.className = "wb-cal-filter-text";
+  sp.textContent = "正在查看 " + label + (h ? " · " + h.name + (h.holiday ? "（休）" : "（调休上班）") : "");
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "wb-cal-filter-clear";
+  btn.textContent = "显示全部";
+  btn.addEventListener("click", () => {
+    calState.sel = "";
+    const due = $("todoDue");
+    if (due) due.value = "";
+    renderCalendar();
+    renderTodos();
+  });
+  bar.appendChild(sp);
+  bar.appendChild(btn);
+}
+function renderCalEvents() {
+  const box = $("calEvents");
+  if (!box) return;
+  if (!calState.sel) {
+    box.hidden = true;
+    box.innerHTML = "";
+    return;
+  }
+  const evs = (calState.events[calState.sel] || []).slice().sort((a, b) => String(a.start || "").localeCompare(String(b.start || "")));
+  if (!evs.length) {
+    box.hidden = true;
+    box.innerHTML = "";
+    return;
+  }
+  box.hidden = false;
+  box.innerHTML = "";
+  const head = document.createElement("div");
+  head.className = "wb-cal-events-h";
+  head.textContent = "Windows 日历 · " + evs.length + " 项";
+  box.appendChild(head);
+  for (const e of evs) {
+    const row = document.createElement("div");
+    row.className = "wb-cal-event";
+    const time = document.createElement("span");
+    time.className = "t";
+    time.textContent = e.allDay ? "全天" : (e.start || "") + (e.end ? "–" + e.end : "");
+    const sub = document.createElement("span");
+    sub.className = "s";
+    sub.textContent = e.subject || "（无标题）";
+    row.appendChild(time);
+    row.appendChild(sub);
+    if (e.location) {
+      const loc = document.createElement("span");
+      loc.className = "l";
+      loc.textContent = e.location;
+      row.appendChild(loc);
+    }
+    row.title = [e.start, e.end, e.subject, e.location].filter(Boolean).join(" ");
+    box.appendChild(row);
+  }
+}
+function renderCalendar() {
+  const grid = $("calGrid");
+  const title = $("calTitle");
+  if (!grid || !title) return;
+  const y = calState.y;
+  const m = calState.m;
+  title.textContent = y + "年" + (m + 1) + "月";
+  const today = todoDateStr(0);
+  const first = new Date(y, m, 1);
+  const offset = (first.getDay() + 6) % 7; // 周一为一周第一天
+  let html = "";
+  for (let i = 0; i < 42; i++) {
+    const d = new Date(y, m, 1 - offset + i);
+    const ds = d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
+    const h = calState.holidays[ds];
+    const hasTodo = (state.todos || []).some((t) => t.due === ds && !t.done);
+    const hasEv = (calState.events[ds] || []).length > 0;
+    const wd = d.getDay();
+    const cls = ["wb-cal-cell"];
+    if (d.getMonth() !== m) cls.push("other");
+    if (ds === today) cls.push("today");
+    if (ds === calState.sel) cls.push("sel");
+    if (wd === 0 || wd === 6) cls.push("weekend");
+    const lunar = lunarLabel(d);
+    const tip = [ds, lunar, h ? h.name + (h.holiday ? "（休）" : "（调休上班）") : ""].filter(Boolean).join(" ");
+    html +=
+      `<button type="button" class="${cls.join(" ")}" data-cal-day="${ds}" title="${esc(tip)}">` +
+      `<span class="wb-cal-d">${d.getDate()}</span>` +
+      `<span class="wb-cal-lunar">${esc(lunar)}</span>` +
+      (h ? `<i class="wb-cal-tag ${h.holiday ? "hui" : "ban"}">${h.holiday ? "休" : "班"}</i>` : "") +
+      `<span class="wb-cal-dots">` +
+      (hasTodo ? `<i class="dot todo"></i>` : "") +
+      (hasEv ? `<i class="dot win"></i>` : "") +
+      `</span>` +
+      `</button>`;
+  }
+  grid.innerHTML = html;
+  if (calState.slideDir) {
+    const dir = calState.slideDir;
+    calState.slideDir = "";
+    grid.classList.remove("slide-left", "slide-right");
+    void grid.offsetWidth;
+    grid.classList.add(dir === "next" ? "slide-left" : "slide-right");
+  }
+  renderCalFilter();
+  renderCalEvents();
+}
+function shiftCalMonth(delta) {
+  const d = new Date(calState.y, calState.m + delta, 1);
+  calState.y = d.getFullYear();
+  calState.m = d.getMonth();
+  calState.slideDir = delta > 0 ? "next" : "prev";
+  renderCalendar();
+  ensureHolidays([calState.y]);
+}
+function bindCalendar() {
+  const grid = $("calGrid");
+  if (grid) {
+    grid.addEventListener("click", (e) => {
+      const btn = e.target && e.target.closest ? e.target.closest("[data-cal-day]") : null;
+      if (!btn) return;
+      const ds = btn.getAttribute("data-cal-day");
+      calState.sel = calState.sel === ds ? "" : ds;
+      const due = $("todoDue");
+      if (due) due.value = calState.sel || "";
+      renderCalendar();
+      renderTodos();
+    });
+  }
+  const prev = $("calPrev");
+  if (prev) prev.addEventListener("click", () => shiftCalMonth(-1));
+  const next = $("calNext");
+  if (next) next.addEventListener("click", () => shiftCalMonth(1));
+  const todayBtn = $("calTodayBtn");
+  if (todayBtn)
+    todayBtn.addEventListener("click", () => {
+      const now = new Date();
+      calState.y = now.getFullYear();
+      calState.m = now.getMonth();
+      calState.sel = todoDateStr(0);
+      const due = $("todoDue");
+      if (due) due.value = calState.sel;
+      renderCalendar();
+      renderTodos();
+      ensureHolidays([calState.y]);
+      loadWindowsCalendar(false).then(() => renderCalendar());
+    });
+  const reload = $("calReload");
+  if (reload)
+    reload.addEventListener("click", async () => {
+      if (reload.disabled) return;
+      reload.disabled = true;
+      reload.textContent = "刷新中…";
+      await loadWindowsCalendar(true);
+      reload.disabled = false;
+      reload.textContent = "刷新日历";
+      renderCalendar();
+    });
+}
+function todoDateStr(offsetDays) {
+  const d = new Date();
+  d.setDate(d.getDate() + (offsetDays || 0));
+  return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
+}
+function renderTodoTodayLabel() {
+  const el = $("todoToday");
+  if (!el) return;
+  const d = new Date();
+  el.textContent = d.getMonth() + 1 + "月" + d.getDate() + "日 " + WEEK_CN[d.getDay()];
+}
+function todoDueLabel(due, done) {
+  if (!due) return { text: "", cls: "" };
+  const today = todoDateStr(0);
+  if (due === today) return { text: "今天", cls: "today" };
+  if (due === todoDateStr(1)) return { text: "明天", cls: "soon" };
+  const m = due.match(/^\d{4}-(\d{2})-(\d{2})$/);
+  const show = m ? Number(m[1]) + "月" + Number(m[2]) + "日" : due;
+  if (!done && due < today) return { text: "已逾期 · " + show, cls: "over" };
+  return { text: show, cls: "" };
+}
+function sortTodos(items) {
+  const today = todoDateStr(0);
+  const rank = (t) => {
+    if (t.done) return 3;
+    if (t.due && t.due < today) return 0;
+    if (t.due) return 1;
+    return 2;
+  };
+  return items.slice().sort((a, b) => {
+    const ra = rank(a);
+    const rb = rank(b);
+    if (ra !== rb) return ra - rb;
+    if (a.due && b.due && a.due !== b.due) return a.due < b.due ? -1 : 1;
+    if (!!a.due !== !!b.due) return a.due ? -1 : 1;
+    return (a.createdAt || 0) - (b.createdAt || 0);
+  });
+}
+function renderTodos() {
+  renderTodoTodayLabel();
+  const box = $("todoList");
+  if (!box) return;
+  const all = sortTodos(Array.isArray(state.todos) ? state.todos : []);
+  const items = calState.sel ? all.filter((t) => t.due === calState.sel) : all;
+  box.textContent = "";
+  renderCalendar();
+  if (!items.length) {
+    const em = document.createElement("div");
+    em.className = "wb-todo-empty";
+    em.textContent = calState.sel
+      ? "这一天没有待办，可在上方输入框添加（日期已自动带入）。"
+      : "暂无待办，输入一条事项回车即可保存。";
+    box.appendChild(em);
+    return;
+  }
+  for (const t of items) {
+    const row = document.createElement("div");
+    row.className = "wb-todo-item" + (t.done ? " done" : "");
+    const cb = document.createElement("input");
+    cb.type = "checkbox";
+    cb.className = "wb-todo-check";
+    cb.checked = !!t.done;
+    cb.title = t.done ? "标记为未完成" : "标记为已完成";
+    cb.addEventListener("change", () => {
+      t.done = cb.checked;
+      scheduleSaveTodos();
+      renderTodos();
+    });
+    const main = document.createElement("div");
+    main.className = "wb-todo-main";
+    const txt = document.createElement("span");
+    txt.className = "wb-todo-text";
+    txt.textContent = t.text;
+    txt.title = t.text;
+    main.appendChild(txt);
+    const dl = todoDueLabel(t.due, t.done);
+    if (dl.text) {
+      const chip = document.createElement("span");
+      chip.className = "wb-todo-due" + (dl.cls ? " " + dl.cls : "");
+      chip.textContent = dl.text;
+      main.appendChild(chip);
+    }
+    const del = document.createElement("button");
+    del.type = "button";
+    del.className = "wb-todo-del";
+    del.title = "删除这条待办";
+    del.textContent = "×";
+    del.addEventListener("click", () => {
+      state.todos = (state.todos || []).filter((x) => x.id !== t.id);
+      scheduleSaveTodos();
+      renderTodos();
+    });
+    row.appendChild(cb);
+    row.appendChild(main);
+    row.appendChild(del);
+    box.appendChild(row);
+  }
+}
+function scheduleSaveTodos() {
+  if (todoSaveTimer) clearTimeout(todoSaveTimer);
+  todoSaveTimer = setTimeout(async () => {
+    todoSaveTimer = null;
+    try {
+      if (api.todosSave) await api.todosSave(state.todos || []);
+    } catch {}
+  }, 300);
+}
+async function initTodo() {
+  renderTodoTodayLabel();
+  try {
+    if (api.todosGet) {
+      const r = await api.todosGet();
+      state.todos = r && Array.isArray(r.items) ? r.items : [];
+    } else {
+      state.todos = [];
+    }
+  } catch {
+    state.todos = [];
+  }
+  renderTodos();
+  const input = $("todoInput");
+  const dueEl = $("todoDue");
+  const addBtn = $("btnTodoAdd");
+  const add = () => {
+    if (!input) return;
+    let text = input.value.trim();
+    if (!text) return;
+    let due = calState.sel || "";
+    const prefix = text.match(/^(今天|明天|后天)[，,：:\s]*/);
+    if (prefix) {
+      const map = { 今天: 0, 明天: 1, 后天: 2 };
+      due = todoDateStr(map[prefix[1]]);
+      text = text.slice(prefix[0].length).trim();
+      if (!text) return;
+    }
+    state.todos = state.todos || [];
+    state.todos.push({
+      id: String(Date.now()) + Math.random().toString(36).slice(2, 6),
+      text,
+      due,
+      done: false,
+      createdAt: Date.now()
+    });
+    input.value = "";
+    if (dueEl) dueEl.value = calState.sel || "";
+    scheduleSaveTodos();
+    renderTodos();
+  };
+  if (input) {
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        add();
+      }
+    });
+  }
+  if (addBtn) addBtn.addEventListener("click", add);
+  bindCalendar();
+  renderCalendar();
+  ensureHolidays([calState.y]);
+  loadWindowsCalendar(false).then(() => renderCalendar());
+  if (todoCalTimer) clearInterval(todoCalTimer);
+  todoCalTimer = setInterval(() => {
+    if (document.hidden) return;
+    ensureHolidays([calState.y]);
+    loadWindowsCalendar(false).then(() => renderCalendar());
+  }, 30 * 60 * 1000);
+}
+
 /* ---------------- 首页板块拖拽排序 ---------------- */
-const HOME_SECTION_KEYS = ["audit", "history", "templates", "writing", "quick", "tools", "weather"];
+const HOME_SECTION_KEYS = ["audit", "history", "todo", "templates", "writing", "quick", "tools", "weather"];
 let homeSortKey = "";
 let homeSorting = false;
 function setHomeSorting(on) {
@@ -6348,6 +7235,7 @@ function getHomeSections() {
     inner: document.querySelector("#homeView .wb-home-inner"),
     audit: $("homeAuditSlot"),
     history: $("homeHistory"),
+    todo: $("homeTodo"),
     templates: $("homeTemplates"),
     writing: $("homeWriting"),
     quick: $("homeQuick"),
@@ -6412,6 +7300,7 @@ function initHomeSort() {
   const hosts = {
     audit: { host: s.audit, mode: "prepend" },
     history: { host: s.history && s.history.querySelector(".wb-home-history-head"), mode: "append" },
+    todo: { host: s.todo && s.todo.querySelector(".wb-todo-head"), mode: "append" },
     templates: { host: s.templates && s.templates.querySelector(".wb-tpl-head"), mode: "append" },
     writing: { host: s.writing && s.writing.querySelector(".wb-quick-head"), mode: "append" },
     quick: { host: s.quick && s.quick.querySelector(".wb-quick-head"), mode: "append" },
@@ -6517,6 +7406,140 @@ async function loadInitialSettings() {
   updateSelAiLabel();
 }
 
+/* ---------------- 远程公告（OSS announcements.json） ---------------- */
+const annState = { items: [], dismissed: [], loaded: false };
+function annTime(v, isEnd) {
+  const s = String(v || "").trim();
+  if (!s) return 0;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) {
+    const p = s.split("-").map((x) => parseInt(x, 10));
+    const t = new Date(p[0], p[1] - 1, p[2]).getTime();
+    return isEnd ? t + 86400000 - 1 : t;
+  }
+  const t = Date.parse(s);
+  return isNaN(t) ? 0 : t;
+}
+function annIsActive(it, now) {
+  const s = annTime(it.startAt, false);
+  const e = annTime(it.endAt, true);
+  return (!s || now >= s) && (!e || now <= e);
+}
+function renderAnnouncements() {
+  const now = Date.now();
+  const items = Array.isArray(annState.items) ? annState.items : [];
+  const dismissed = new Set(annState.dismissed || []);
+  const active = items.filter((it) => annIsActive(it, now));
+  const banner = $("annBanner");
+  if (banner) {
+    const pick = active.find((it) => !dismissed.has(it.id));
+    banner.hidden = !pick;
+    if (pick) {
+      banner.classList.toggle("warn", pick.type === "warn");
+      const tag = $("annBannerTag");
+      if (tag) tag.textContent = pick.type === "warn" ? "提醒" : "消息";
+      const txt = $("annBannerText");
+      if (txt) txt.textContent = pick.text || "";
+      const link = $("annBannerLink");
+      if (link) {
+        link.hidden = !pick.url;
+        link.textContent = pick.linkText || "查看详情";
+        link.onclick = pick.url ? () => api.openExternalUrl(pick.url) : null;
+      }
+      const close = $("annBannerClose");
+      if (close) close.onclick = () => dismissAnnouncement(pick.id);
+    }
+  }
+  const dot = $("annDot");
+  if (dot) dot.hidden = !active.some((it) => !dismissed.has(it.id));
+  renderAnnHistoryList(active);
+}
+function renderAnnHistoryList(active) {
+  const box = $("annHistoryList");
+  if (!box) return;
+  const items = Array.isArray(annState.items) ? annState.items : [];
+  if (!items.length) {
+    box.innerHTML = `<div class="wb-ann-empty">暂无消息</div>`;
+    return;
+  }
+  const activeIds = new Set((active || []).map((it) => it.id));
+  const ts = (it) => annTime(it.startAt, false) || annTime(it.endAt, false) || 0;
+  const sorted = items.slice().sort((a, b) => ts(b) - ts(a));
+  box.innerHTML = sorted
+    .map((it) => {
+      const isActive = activeIds.has(it.id);
+      const tag = isActive ? (it.type === "warn" ? "提醒" : "消息") : "已过期";
+      const tagCls = isActive ? (it.type === "warn" ? "warn" : "") : "expired";
+      const date = String(it.startAt || "").slice(0, 10);
+      const link = it.url
+        ? `<button type="button" class="wb-ann-item-link" data-ann-url="${esc(it.url)}">${esc(it.linkText || "查看详情")}</button>`
+        : "";
+      return `<div class="wb-ann-item"><div class="wb-ann-item-head"><span class="wb-ann-item-tag ${tagCls}">${tag}</span>${date ? `<span>${esc(date)}</span>` : ""}</div><div class="wb-ann-item-text">${esc(it.text)}</div>${link}</div>`;
+    })
+    .join("");
+}
+async function dismissAnnouncement(id) {
+  const key = String(id || "");
+  if (!key) return;
+  if (!annState.dismissed.includes(key)) annState.dismissed.push(key);
+  renderAnnouncements();
+  try {
+    if (api.announceDismiss) {
+      const r = await api.announceDismiss(key);
+      if (r && Array.isArray(r.dismissed)) annState.dismissed = r.dismissed;
+    }
+  } catch {}
+  renderAnnouncements();
+}
+function applyAnnouncementsPayload(p) {
+  if (!p) return;
+  if (Array.isArray(p.items)) annState.items = p.items;
+  if (Array.isArray(p.dismissed)) annState.dismissed = p.dismissed;
+  annState.loaded = true;
+  renderAnnouncements();
+}
+async function refreshAnnouncements() {
+  try {
+    if (!api.announceRefresh) return;
+    const r = await api.announceRefresh();
+    applyAnnouncementsPayload(r);
+  } catch {}
+}
+function initAnnouncements() {
+  const entry = $("btnAnnHistory");
+  const panel = $("annHistoryPanel");
+  if (entry && panel) {
+    entry.onclick = (e) => {
+      e.stopPropagation();
+      const willOpen = panel.hidden;
+      panel.hidden = !willOpen;
+      if (willOpen) {
+        renderAnnouncements();
+        refreshAnnouncements();
+      }
+    };
+    document.addEventListener("click", (e) => {
+      if (!panel.hidden && !(e.target && e.target.closest && e.target.closest(".wb-ann-entry-wrap"))) panel.hidden = true;
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && !panel.hidden) panel.hidden = true;
+    });
+    const list = $("annHistoryList");
+    if (list) {
+      list.addEventListener("click", (e) => {
+        const b = e.target && e.target.closest ? e.target.closest("[data-ann-url]") : null;
+        if (b && api.openExternalUrl) api.openExternalUrl(b.dataset.annUrl);
+      });
+    }
+  }
+  if (api.onAnnouncements) api.onAnnouncements((p) => applyAnnouncementsPayload(p));
+  if (api.announceGet) {
+    api
+      .announceGet()
+      .then((p) => applyAnnouncementsPayload(p))
+      .catch(() => {});
+  }
+}
+
 async function init() {
   applyStaticIcons();
   bindEvents();
@@ -6529,10 +7552,12 @@ async function init() {
   bindCustomLinkEvents();
   bindConverterEvents();
   initHomeSort();
+  await initTodo();
   await loadInitialSettings();
   applyHomeOrder((cachedSettings && cachedSettings.homeOrder) || HOME_SECTION_KEYS);
   renderCustomLinks();
   initWeather();
+  initAnnouncements();
   let restored = false;
   if (rememberTabsEnabled()) {
     try {

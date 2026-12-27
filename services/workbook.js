@@ -481,11 +481,185 @@ function buildReferenceText(workbook) {
   };
 }
 
+// ---------- 审核批注（单元格批注） ----------
+function buildCommentsXml(items) {
+  const list = items
+    .map(
+      (it) =>
+        `<comment ref="${it.addr}" authorId="0"><text><t xml:space="preserve">${xmlEsc(it.text).replace(/\r?\n/g, "&#10;")}</t></text></comment>`
+    )
+    .join("");
+  return (
+    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n` +
+    `<comments xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">` +
+    `<authors><author>AI Reviewer 审核意见</author></authors>` +
+    `<commentList>${list}</commentList></comments>`
+  );
+}
+
+function buildCommentsVml(items) {
+  const shapes = items
+    .map((it, i) => {
+      const m = /^([A-Z]{1,3})(\d+)$/.exec(it.addr);
+      const c = XLSX.utils.decode_col(m[1]);
+      const r = Number(m[2]) - 1;
+      const anchor = `${c + 1}, 15, ${r}, 2, ${c + 3}, 20, ${r + 4}, 10`;
+      return (
+        `<v:shape id="_x0000_s${1025 + i}" type="#_x0000_t202" ` +
+        `style="position:absolute;margin-left:${80 + (i % 10) * 18}pt;margin-top:${10 + (i % 8) * 12}pt;width:170pt;height:95pt;z-index:${i + 1};visibility:hidden" ` +
+        `fillcolor="#ffffe1" o:insetmode="auto">` +
+        `<v:fill color2="#ffffe1"/><v:shadow on="t" color="black" obscured="t"/><v:path o:connecttype="none"/>` +
+        `<v:textbox style="mso-direction-alt:auto"><div style="text-align:left"></div></v:textbox>` +
+        `<x:ClientData ObjectType="Note"><x:MoveWithCells/><x:SizeWithCells/>` +
+        `<x:Anchor>${anchor}</x:Anchor><x:AutoFill>False</x:AutoFill>` +
+        `<x:Row>${r}</x:Row><x:Column>${c}</x:Column></x:ClientData></v:shape>`
+      );
+    })
+    .join("");
+  return (
+    `<xml xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel">` +
+    `<o:shapelayout v:ext="edit"><o:idmap v:ext="edit" data="1"/></o:shapelayout>` +
+    `<v:shapetype id="_x0000_t202" coordsize="21600,21600" o:spt="202" path="m,l,21600r21600,l21600,xe">` +
+    `<v:stroke joinstyle="miter"/><v:path gradientshapeok="t" o:connecttype="rect"/></v:shapetype>` +
+    `${shapes}</xml>`
+  );
+}
+
+function patchSheetXmlForComments(xml, vmlRid) {
+  if (/<legacyDrawing\b/.test(xml)) throw new Error("该工作表已包含旧式绘图或控件，暂不支持写入批注");
+  let out = xml;
+  if (!/<worksheet\b[^>]*\bxmlns:r\s*=/.test(out)) {
+    out = out.replace(/<worksheet\b/, '<worksheet xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"');
+  }
+  const anchors = ["<tableParts", "<extLst", "</worksheet>"]
+    .map((t) => out.indexOf(t))
+    .filter((i) => i >= 0);
+  if (!anchors.length) throw new Error("工作表内容结构异常，无法写入批注");
+  const at = Math.min(...anchors);
+  const tag = `<legacyDrawing r:id="${vmlRid}"/>`;
+  return out.slice(0, at) + tag + out.slice(at);
+}
+
+// 把审核意见以单元格批注形式写入原工作簿（原文件不动，其余内容、样式、合并区保持原样）
+function exportCommentedWorkbook(srcPath, sheetName, comments, outPath) {
+  if (!srcPath || !fs.existsSync(srcPath)) throw new Error("原 Excel 文件不存在，无法导出");
+  if (!outPath) throw new Error("缺少导出路径");
+  if (path.resolve(srcPath).toLowerCase() === path.resolve(outPath).toLowerCase()) {
+    throw new Error("不能覆盖原 Excel 文件，请另存为新的文件名");
+  }
+  const items = [];
+  const seen = new Set();
+  for (const raw of comments || []) {
+    const addr = String((raw && raw.addr) || "").toUpperCase();
+    const text = String((raw && raw.text) || "").replace(/\r\n?/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
+    if (!/^[A-Z]{1,3}\d{1,5}$/.test(addr) || !text || seen.has(addr)) continue;
+    seen.add(addr);
+    items.push({ addr, text });
+  }
+  if (!items.length) throw new Error("当前没有可写入 Excel 批注的审核问题");
+  items.sort((a, b) => {
+    const x = XLSX.utils.decode_cell(a.addr);
+    const y = XLSX.utils.decode_cell(b.addr);
+    return x.r - y.r || x.c - y.c;
+  });
+  const buf = fs.readFileSync(srcPath);
+  const isZip = buf.length > 4 && buf[0] === 0x50 && buf[1] === 0x4b;
+  if (!isZip) throw new Error("仅支持 .xlsx 格式写入审核批注，请先将原文件另存为 .xlsx");
+
+  const cfb = CFB.read(buf, { type: "buffer" });
+  const entryAt = (want) => cfb.FullPaths.findIndex((p) => String(p).replace(/^Root Entry\//, "") === want);
+  const wbIdx = entryAt("xl/workbook.xml");
+  const relIdx = entryAt("xl/_rels/workbook.xml.rels");
+  if (wbIdx < 0 || relIdx < 0) throw new Error("该 Excel 文件结构不受支持，无法写入批注");
+  const wbXml = Buffer.from(cfb.FileIndex[wbIdx].content).toString("utf8");
+  const workbookRels = Buffer.from(cfb.FileIndex[relIdx].content).toString("utf8");
+  const target = resolveSheetPath(wbXml, workbookRels, sheetName);
+  const sIdx = entryAt(target);
+  if (sIdx < 0) throw new Error(`找不到工作表「${sheetName}」的内容文件`);
+
+  let n = 1;
+  while (entryAt(`xl/comments${n}.xml`) >= 0) n++;
+  const commentsPart = `xl/comments${n}.xml`;
+  let v = 1;
+  while (entryAt(`xl/drawings/vmlDrawing${v}.vml`) >= 0) v++;
+  const vmlPart = `xl/drawings/vmlDrawing${v}.vml`;
+
+  // 1) 工作表 rels
+  const sheetBase = path.posix.basename(target);
+  const relsPath = path.posix.join(path.posix.dirname(target), "_rels", sheetBase + ".rels");
+  const relsIdx = entryAt(relsPath);
+  let relsXml = relsIdx >= 0 ? Buffer.from(cfb.FileIndex[relsIdx].content).toString("utf8") : "";
+  if (!relsXml.trim()) {
+    relsXml =
+      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n` +
+      `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"></Relationships>`;
+  }
+  const usedIds = new Set();
+  let mm;
+  const idRe = /\bId="([^"]+)"/g;
+  while ((mm = idRe.exec(relsXml))) usedIds.add(mm[1]);
+  let k = 1;
+  const nextRid = () => {
+    while (usedIds.has("rId" + k)) k++;
+    const id = "rId" + k;
+    usedIds.add(id);
+    k++;
+    return id;
+  };
+  const commentsRid = nextRid();
+  const vmlRid = nextRid();
+  const relTarget = (part) => path.posix.relative(path.posix.dirname(target), part);
+  const relTags =
+    `<Relationship Id="${commentsRid}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments" Target="${relTarget(commentsPart)}"/>` +
+    `<Relationship Id="${vmlRid}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/vmlDrawing" Target="${relTarget(vmlPart)}"/>`;
+  relsXml = relsXml.replace(/<\/Relationships>/, relTags + "</Relationships>");
+
+  // 2) [Content_Types].xml
+  const ctIdx = entryAt("[Content_Types].xml");
+  if (ctIdx < 0) throw new Error("该 Excel 文件缺少内容类型声明，无法写入批注");
+  let ctXml = Buffer.from(cfb.FileIndex[ctIdx].content).toString("utf8");
+  if (!/Extension="vml"/i.test(ctXml)) {
+    ctXml = ctXml.replace(
+      /<\/Types>/,
+      `<Default Extension="vml" ContentType="application/vnd.openxmlformats-officedocument.vmlDrawing"/></Types>`
+    );
+  }
+  const commentCt = `application/vnd.openxmlformats-officedocument.spreadsheetml.comments+xml`;
+  if (!ctXml.includes(`PartName="/${commentsPart}"`)) {
+    ctXml = ctXml.replace(
+      /<\/Types>/,
+      `<Override PartName="/${commentsPart}" ContentType="${commentCt}"/></Types>`
+    );
+  }
+
+  // 3) 工作表 XML
+  const oldXml = Buffer.from(cfb.FileIndex[sIdx].content).toString("utf8");
+  const newSheetXml = patchSheetXmlForComments(oldXml, vmlRid);
+
+  // 4) 写回各处
+  const setEntry = (idx, text) => {
+    const b = Buffer.from(text, "utf8");
+    cfb.FileIndex[idx].content = b;
+    cfb.FileIndex[idx].size = b.length;
+  };
+  setEntry(sIdx, newSheetXml);
+  setEntry(ctIdx, ctXml);
+  if (relsIdx >= 0) setEntry(relsIdx, relsXml);
+  else CFB.utils.cfb_add(cfb, relsPath, Buffer.from(relsXml, "utf8"));
+  CFB.utils.cfb_add(cfb, commentsPart, Buffer.from(buildCommentsXml(items), "utf8"));
+  CFB.utils.cfb_add(cfb, vmlPart, Buffer.from(buildCommentsVml(items), "utf8"));
+
+  const zipped = CFB.write(cfb, { type: "buffer", fileType: "zip", compression: true });
+  fs.writeFileSync(outPath, Buffer.from(zipped));
+  return outPath;
+}
+
 module.exports = {
   readWorkbookFile,
   parseWorkbook,
   applyOverrides,
   exportModifiedWorkbook,
+  exportCommentedWorkbook,
   applyOverridesToSheetXml,
   sheetToText,
   getCellText,

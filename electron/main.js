@@ -1,8 +1,9 @@
 "use strict";
-const { app, BrowserWindow, WebContentsView, ipcMain, dialog, Menu, session, screen, shell, clipboard, protocol } = require("electron");
+const { app, BrowserWindow, WebContentsView, ipcMain, dialog, Menu, session, screen, shell, clipboard, protocol, Tray, nativeImage } = require("electron");
 const fs = require("node:fs");
 const path = require("node:path");
 const os = require("node:os");
+const { execFile } = require("node:child_process");
 const XLSX = require("xlsx");
 const store = require("../services/store.js");
 const prompt = require("../services/prompt.js");
@@ -12,8 +13,12 @@ const tools = require("../services/tools.js");
 const workbook = require("../services/workbook.js");
 const review = require("../services/review.js");
 const report = require("../services/report.js");
+const dst = require("../services/dst.js");
+const dstPanel = require("./dst-panel.js");
 
 const PROJECT_ROOT = path.join(__dirname, "..");
+const APP_ICON_PATH = path.join(PROJECT_ROOT, "build", "icon.png");
+const appIconOption = () => (fs.existsSync(APP_ICON_PATH) ? { icon: APP_ICON_PATH } : {});
 const INTERNAL_SCHEME = "aireviewer";
 const FORUM_PAGE_PATH = path.join(PROJECT_ROOT, "renderer", "forum", "liquid-glass-forum.html");
 protocol.registerSchemesAsPrivileged([
@@ -35,6 +40,17 @@ if (isTest && process.env.REVIEW_USER_DATA_DIR) {
 let dataDir = "";
 let win = null;
 let allowClose = false;
+let tray = null;
+// 更新源：阿里云 OSS 基地址（占位，待确认后替换）。应用更新 / 知识库 / 模板库 共用这一个地址，按子路径区分：
+//   latest.json                  应用版本清单
+//   knowledge/manifest.json      知识库清单（rules/、knowledge/ 等）
+//   templates/manifest.json      模板库清单（templates/*.xlsx）
+//   announcements.json           远程公告（首页公告条 + 公告历史）
+const OSS_BASE = "https://shenhe-01.oss-cn-wuhan-lr.aliyuncs.com/ai-reviewer/";
+const UPDATE_MANIFEST_URL = OSS_BASE + "latest.json";
+const KNOWLEDGE_MANIFEST_URL = OSS_BASE + "knowledge/manifest.json";
+const TEMPLATES_MANIFEST_URL = OSS_BASE + "templates/manifest.json";
+const ANNOUNCEMENTS_URL = OSS_BASE + "announcements.json";
 let assetsCache = null;
 let settingsCache = null;
 const pendingApprovals = new Map();
@@ -83,8 +99,32 @@ function emit(sessionId, evt) {
   if (win && !win.isDestroyed()) win.webContents.send("agent:event", { sessionId, ...evt });
 }
 
+function onlineAssetsDir() {
+  return path.join(dataDir, "online-assets");
+}
+function sanitizeTodos(items) {
+  if (!Array.isArray(items)) return [];
+  return items
+    .slice(0, 500)
+    .map((t) => ({
+      id: String((t && t.id) || "").slice(0, 40) || String(Date.now()) + Math.random().toString(36).slice(2, 6),
+      text: String((t && t.text) || "").trim().slice(0, 300),
+      due: /^\d{4}-\d{2}-\d{2}$/.test(String((t && t.due) || "")) ? String(t.due) : "",
+      done: !!(t && t.done),
+      createdAt: Number((t && t.createdAt) || Date.now())
+    }))
+    .filter((t) => t.text);
+}
+// 优先取在线更新过的文件，否则用安装目录自带的 assets
+function assetPath(rel) {
+  try {
+    const p = path.join(onlineAssetsDir(), rel);
+    if (fs.existsSync(p)) return p;
+  } catch {}
+  return path.join(PROJECT_ROOT, "assets", rel);
+}
 function loadAssets() {
-  if (!assetsCache) assetsCache = prompt.loadAssets(PROJECT_ROOT);
+  if (!assetsCache) assetsCache = prompt.loadAssets(PROJECT_ROOT, onlineAssetsDir());
   return assetsCache;
 }
 
@@ -437,6 +477,11 @@ PROVIDER_WEB_LINKS.forum = {
   url: INTERNAL_SCHEME + "://forum/liquid-glass-forum.html",
   local: true
 };
+PROVIDER_WEB_LINKS.promo = {
+  title: "百威温州宣传页",
+  url: INTERNAL_SCHEME + "://promo/wenzhou-promo.html",
+  local: true
+};
 const providerWindows = new Map();
 const WEB_USER_AGENT =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
@@ -458,9 +503,117 @@ function isAllowedProviderNav(url, item) {
   return /^https?:\/\//i.test(url) || (!!(item && item.local) && url.toLowerCase().startsWith(INTERNAL_SCHEME + "://"));
 }
 
+// DST 独立窗口：左侧 48px 扩展图标栏（壳页面）+ 右侧 WebContentsView 加载 DST 页面
+function openDstWindow(urlOverride, titleOverride) {
+  const item = PROVIDER_WEB_LINKS.dst;
+  const url = /^https?:\/\//i.test(String(urlOverride || "")) ? String(urlOverride) : item.url;
+  const title = titleOverride || item.title;
+  let w = providerWindows.get("dst");
+  if (w && !w.isDestroyed()) {
+    if (w.isMinimized()) w.restore();
+    w.show();
+    w.focus();
+    return w.id;
+  }
+  w = new BrowserWindow({
+    ...appIconOption(),
+    width: 1240,
+    height: 860,
+    minWidth: 920,
+    minHeight: 620,
+    title,
+    autoHideMenuBar: true,
+    backgroundColor: "#ffffff",
+    show: false,
+    webPreferences: {
+      preload: path.join(__dirname, "dst-shell-preload.js"),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true
+    }
+  });
+  w.once("ready-to-show", () => {
+    if (w && !w.isDestroyed()) w.show();
+  });
+  const shellWcId = w.webContents.id;
+  const view = new WebContentsView({
+    webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true }
+  });
+  view.setBackgroundColor("#ffffff");
+  const wc = view.webContents;
+  applyWebUserAgent(wc);
+  watchPopupUserAgent(wc);
+  const entry = { view, key: "dst", title, ready: false, popoutWin: w };
+  dstPopouts.set(shellWcId, entry);
+  const TOP_H = 40;
+  const layout = () => {
+    if (!w || w.isDestroyed()) return;
+    try {
+      const [cw, ch] = w.getContentSize();
+      view.setBounds({ x: 0, y: TOP_H, width: Math.max(0, cw), height: Math.max(0, ch - TOP_H) });
+    } catch {}
+  };
+  w.on("resize", layout);
+  w.on("closed", () => {
+    dstPopouts.delete(shellWcId);
+    providerWindows.delete("dst");
+    try {
+      if (!wc.isDestroyed()) wc.close();
+    } catch {}
+  });
+  wc.setWindowOpenHandler(({ url: u }) => {
+    if (/^https?:\/\//i.test(u)) {
+      return {
+        action: "allow",
+        overrideBrowserWindowOptions: {
+          ...appIconOption(),
+          parent: w,
+          width: 1060,
+          height: 780,
+          autoHideMenuBar: true,
+          webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true }
+        }
+      };
+    }
+    return { action: "deny" };
+  });
+  wc.on("will-navigate", (e, u) => {
+    if (!/^https?:\/\//i.test(u)) e.preventDefault();
+  });
+  wc.on("console-message", (e, _level, message) => {
+    const m = typeof message === "string" ? message : e && typeof e.message === "string" ? e.message : "";
+    if (!m || m.indexOf("__AIRV_DST__") !== 0) return;
+    let payload = null;
+    try {
+      payload = JSON.parse(m.slice("__AIRV_DST__".length));
+    } catch {
+      return;
+    }
+    handleDstMsg(entry, payload).catch(() => {});
+  });
+  wc.on("did-finish-load", () => injectDstPanel(entry));
+  wc.on("did-navigate", () => injectDstPanel(entry));
+  wc.on("did-navigate-in-page", (_e, _u, isMainFrame) => {
+    if (isMainFrame) injectDstPanel(entry);
+  });
+  wc.on("destroyed", () => dstPopouts.delete(shellWcId));
+  w.webContents.once("did-finish-load", () => {
+    if (!w || w.isDestroyed()) return;
+    try {
+      w.contentView.addChildView(view);
+    } catch {}
+    layout();
+    wc.loadURL(url).catch(() => {});
+  });
+  w.loadFile(path.join(__dirname, "..", "renderer", "dst-shell.html")).catch(() => {});
+  providerWindows.set("dst", w);
+  return w.id;
+}
+
 function openProviderWindow(key, urlOverride, titleOverride) {
   const item = PROVIDER_WEB_LINKS[key];
   if (!item) return null;
+  if (key === "dst") return openDstWindow(urlOverride, titleOverride);
   let w = providerWindows.get(key);
   if (w && !w.isDestroyed()) {
     if (urlOverride && w.webContents.getURL() !== urlOverride) {
@@ -472,6 +625,7 @@ function openProviderWindow(key, urlOverride, titleOverride) {
     return w.id;
   }
   w = new BrowserWindow({
+    ...appIconOption(),
     parent: win || undefined,
     width: 1180,
     height: 820,
@@ -497,6 +651,7 @@ function openProviderWindow(key, urlOverride, titleOverride) {
       return {
         action: "allow",
         overrideBrowserWindowOptions: {
+          ...appIconOption(),
           parent: w,
           width: 1060,
           height: 780,
@@ -534,6 +689,216 @@ function sendWebTabEvent(payload) {
   if (win && !win.isDestroyed()) win.webContents.send("webtab:event", payload);
 }
 
+const DST_HOST_RE = /^https:\/\/([a-z0-9-]+\.)*ehs\.ab-inbev\.cn\//i;
+
+function isDstUrl(url) {
+  return DST_HOST_RE.test(String(url || ""));
+}
+
+const DST_SCRIPT_KEYS = ["autofill", "factorySwitch", "templates", "batchInspect", "batchTalk"];
+const DST_SCRIPTS_DEFAULT = { autofill: true, factorySwitch: true, templates: true };
+// 「在独立窗口打开」的 DST 窗口：key = 外壳窗口 webContents.id
+const dstPopouts = new Map();
+function dstScriptsPath() {
+  return path.join(dataDir, "dst-scripts.json");
+}
+function getDstScripts() {
+  const out = { ...DST_SCRIPTS_DEFAULT };
+  try {
+    const s = JSON.parse(fs.readFileSync(dstScriptsPath(), "utf8"));
+    for (const k of DST_SCRIPT_KEYS) out[k] = s[k] !== false;
+  } catch {}
+  return out;
+}
+function setDstScripts(patch) {
+  const next = { ...getDstScripts(), ...(patch || {}) };
+  for (const k of DST_SCRIPT_KEYS) next[k] = next[k] !== false;
+  try {
+    fs.mkdirSync(dataDir, { recursive: true });
+    fs.writeFileSync(dstScriptsPath(), JSON.stringify(next, null, 2), "utf8");
+  } catch {}
+  return next;
+}
+function allDstEntries() {
+  const out = [];
+  for (const entry of webTabs.values()) if (entry) out.push(entry);
+  for (const entry of dstPopouts.values()) if (entry) out.push(entry);
+  return out;
+}
+function execInDst(entry, payload) {
+  const wc = entry && entry.view && entry.view.webContents;
+  if (!wc || wc.isDestroyed()) return;
+  try {
+    wc.executeJavaScript("window.__airevDst&&window.__airevDst.onMain(" + JSON.stringify(payload) + ")", true).catch(() => {});
+  } catch {}
+}
+function broadcastDstScripts(scripts) {
+  for (const entry of allDstEntries()) execInDst(entry, { t: "script-state", scripts });
+  for (const entry of dstPopouts.values()) {
+    try {
+      if (entry.popoutWin && !entry.popoutWin.isDestroyed()) entry.popoutWin.webContents.send("dst-win:scripts", scripts);
+    } catch {}
+  }
+  try {
+    if (win && !win.isDestroyed()) win.webContents.send("dst:scripts", scripts);
+  } catch {}
+}
+function sendDstCmd(entry, cmd) {
+  execInDst(entry, { t: "cmd", cmd });
+}
+function notifyDstEntry(entry, text) {
+  if (!entry || !text) return;
+  try {
+    if (entry.popoutWin && !entry.popoutWin.isDestroyed()) entry.popoutWin.webContents.send("dst-win:notice", text);
+    else if (win && !win.isDestroyed()) win.webContents.send("dst:notice", { text });
+  } catch {}
+}
+
+// DST 页面内“一键填写”面板的消息桥（页面主世界 -> 主进程）
+async function handleDstMsg(entry, msg) {
+  const wc = entry && entry.view && entry.view.webContents;
+  if (!wc || wc.isDestroyed() || !msg || !msg.t) return;
+  const reply = (payload) => execInDst(entry, payload);
+  const errText = (e) => (e && e.message) || String(e);
+  const t = msg.t;
+  if (t === "mounted") {
+    reply({ t: "draft", data: dst.getDraft(dataDir) });
+    return;
+  }
+  if (t === "script-state") {
+    reply({ t: "script-state", scripts: getDstScripts() });
+    return;
+  }
+  if (t === "script-toggle") {
+    const patch = {};
+    if (DST_SCRIPT_KEYS.includes(msg.key)) patch[msg.key] = msg.enabled !== false;
+    const next = setDstScripts(patch);
+    reply({ t: "script-state", scripts: next });
+    broadcastDstScripts(next);
+    return;
+  }
+  if (t === "notice") {
+    notifyDstEntry(entry, msg.text || "");
+    return;
+  }
+  if (t === "tpl-list") {
+    reply({ t: "tpl-list", templates: dst.listTemplates(dataDir) });
+    return;
+  }
+  if (t === "tpl-save") {
+    try {
+      const saved = dst.saveTemplate(dataDir, msg.template || {});
+      reply({ t: "tpl-saved", ok: true, id: saved.item.id, templates: saved.list });
+    } catch (e) {
+      reply({ t: "tpl-saved", ok: false, error: errText(e) });
+    }
+    return;
+  }
+  if (t === "tpl-delete") {
+    try {
+      const list = dst.deleteTemplate(dataDir, String(msg.id || ""));
+      reply({ t: "tpl-list", templates: list });
+    } catch (e) {
+      reply({ t: "tpl-list", templates: dst.listTemplates(dataDir) });
+    }
+    return;
+  }
+  if (t === "pick") {
+    const r = await dialog.showOpenDialog(win || undefined, {
+      title: "选择《工作方法说明书》Excel",
+      properties: ["openFile"],
+      filters: [{ name: "工作方法说明书 Excel", extensions: ["xlsx", "xls"] }]
+    });
+    if (r.canceled || !r.filePaths.length) {
+      reply({ t: "picked", ok: false, canceled: true, error: "已取消选择" });
+      return;
+    }
+    try {
+      const parsed = dst.parseWorkbook(r.filePaths[0]);
+      entry.dstParsed = parsed;
+      let plan = null;
+      let localError = "";
+      try {
+        plan = dst.localPlan(parsed, msg.ctx || {});
+      } catch (e) {
+        localError = errText(e);
+      }
+      reply({
+        t: "picked",
+        ok: true,
+        fileName: parsed.fileName,
+        sheetName: parsed.sheetName,
+        rowCount: parsed.rowCount,
+        warnings: parsed.warnings,
+        parsed,
+        plan,
+        localError
+      });
+    } catch (e) {
+      reply({ t: "picked", ok: false, error: errText(e) });
+    }
+    return;
+  }
+  if (t === "analyze") {
+    if (!entry.dstParsed) {
+      reply({ t: "analyzed", ok: false, error: "请先选择《工作方法说明书》Excel" });
+      return;
+    }
+    try {
+      const res = await dst.buildProposal({ parsed: entry.dstParsed, ctx: msg.ctx || {}, settings: getSettings() });
+      entry.dstPlan = res.plan;
+      dst.saveDraft(dataDir, res.plan);
+      reply({ t: "analyzed", ok: true, plan: res.plan, aiError: res.aiError || "" });
+    } catch (e) {
+      reply({ t: "analyzed", ok: false, error: errText(e) });
+    }
+    return;
+  }
+  if (t === "draft-save") {
+    try {
+      const saved = dst.saveDraft(dataDir, msg.plan);
+      if (saved) entry.dstPlan = saved.plan;
+      reply({ t: "draft-saved", updatedAt: saved ? saved.updatedAt : "" });
+    } catch {}
+    return;
+  }
+  if (t === "draft-clear") {
+    try {
+      dst.clearDraft(dataDir);
+    } catch {}
+    entry.dstPlan = null;
+    reply({ t: "draft-cleared" });
+    return;
+  }
+  if (t === "submitted") {
+    try {
+      dst.clearDraft(dataDir);
+    } catch {}
+    entry.dstPlan = null;
+    entry.dstParsed = null;
+    return;
+  }
+}
+
+function injectDstPanel(entry) {
+  const wc = entry && entry.view && entry.view.webContents;
+  if (!wc || wc.isDestroyed()) return;
+  let url = "";
+  try {
+    url = wc.getURL();
+  } catch {}
+  if (!isDstUrl(url)) return;
+  const run = () => {
+    try {
+      if (wc.isDestroyed()) return;
+      wc.executeJavaScript(dstPanel.source, true).catch(() => {});
+    } catch {}
+  };
+  // 页面刚加载完 Vue 可能还没渲染出 .addRisk，稍等再注入一次（脚本自身幂等、并轮询路由）
+  run();
+  setTimeout(run, 1500);
+}
+
 function createWebTabView(tabId, key, opts) {
   const item = PROVIDER_WEB_LINKS[key];
   if (!item) throw new Error("未知的快捷链接");
@@ -547,7 +912,7 @@ function createWebTabView(tabId, key, opts) {
   watchPopupUserAgent(wc);
   const startUrl = opts && /^https?:\/\//i.test(String(opts.url || "")) ? String(opts.url) : item.url;
   const startTitle = (opts && opts.title) || item.title;
-  const entry = { view, key, title: startTitle, ready: false };
+  const entry = { view, key, title: startTitle, ready: false, tabId };
   webTabs.set(tabId, entry);
   const emitState = (extra) => {
     if (!webTabs.has(tabId)) return;
@@ -574,6 +939,7 @@ function createWebTabView(tabId, key, opts) {
       return {
         action: "allow",
         overrideBrowserWindowOptions: {
+          ...appIconOption(),
           parent: win,
           width: 1060,
           height: 780,
@@ -587,16 +953,36 @@ function createWebTabView(tabId, key, opts) {
   wc.on("will-navigate", (e, url) => {
     if (!isAllowedProviderNav(url, item)) e.preventDefault();
   });
+  wc.on("console-message", (e, _level, message) => {
+    const msg = typeof message === "string" ? message : e && typeof e.message === "string" ? e.message : "";
+    if (!msg || msg.indexOf("__AIRV_DST__") !== 0) return;
+    let payload = null;
+    try {
+      payload = JSON.parse(msg.slice("__AIRV_DST__".length));
+    } catch {
+      return;
+    }
+    handleDstMsg(entry, payload).catch(() => {});
+  });
   wc.on("page-title-updated", () => emitState());
   wc.on("did-start-loading", () => emitState());
   wc.on("did-stop-loading", () => markReady());
-  wc.on("did-finish-load", () => markReady());
+  wc.on("did-finish-load", () => {
+    markReady();
+    injectDstPanel(entry);
+  });
   wc.on("did-fail-load", (_e, code, desc, _url, isMainFrame) => {
     if (isMainFrame) emitState({ ready: true, error: desc || "加载失败" });
   });
-  wc.on("did-navigate", () => emitState());
+  wc.on("did-navigate", () => {
+    emitState();
+    injectDstPanel(entry);
+  });
   wc.on("did-navigate-in-page", (_e, _url, isMainFrame) => {
-    if (isMainFrame) emitState();
+    if (isMainFrame) {
+      emitState();
+      injectDstPanel(entry);
+    }
   });
   wc.on("destroyed", () => {
     if (attachedWebView === view) attachedWebView = null;
@@ -995,7 +1381,7 @@ function weatherNum(v) {
   return isFinite(n) ? n : null;
 }
 
-async function getWeatherData() {
+async function getWeatherData(force) {
   const s = getSettings();
   const saved = s && s.weatherCity && typeof s.weatherCity === "object" ? s.weatherCity : null;
   let loc;
@@ -1020,7 +1406,7 @@ async function getWeatherData() {
   const cacheKey = loc.lat.toFixed(3) + "," + loc.lon.toFixed(3);
   const hit = weatherForecastCache.get(cacheKey);
   let forecast;
-  if (hit && Date.now() - hit.at < 10 * 60 * 1000) {
+  if (hit && !force && Date.now() - hit.at < 2 * 60 * 60 * 1000) {
     forecast = hit.data;
   } else {
     const params = [
@@ -1192,6 +1578,40 @@ function registerIpc() {
   });
   ipcMain.handle("webtab:close", async (_e, tabId) => {
     destroyWebTab(String(tabId || ""));
+    return { ok: true };
+  });
+  ipcMain.handle("dst:get-state", async () => ({ scripts: getDstScripts() }));
+  const applyDstToggle = (payload) => {
+    const patch = {};
+    const key = payload && payload.key;
+    if (DST_SCRIPT_KEYS.includes(key)) patch[key] = payload.enabled !== false;
+    const next = setDstScripts(patch);
+    broadcastDstScripts(next);
+    return { scripts: next };
+  };
+  ipcMain.handle("dst:toggle", async (_e, payload) => applyDstToggle(payload));
+  ipcMain.handle("dst:cmd", async (_e, payload) => {
+    const entry = webTabs.get(String((payload && payload.tabId) || ""));
+    if (!entry) return { ok: false };
+    sendDstCmd(entry, String((payload && payload.cmd) || ""));
+    return { ok: true };
+  });
+  const popoutEntryBySender = (e) => {
+    try {
+      const w = BrowserWindow.fromWebContents(e.sender);
+      return w ? dstPopouts.get(w.webContents.id) || null : null;
+    } catch {
+      return null;
+    }
+  };
+  ipcMain.handle("dst-win:ready", async (e) => {
+    return { ok: !!popoutEntryBySender(e), scripts: getDstScripts() };
+  });
+  ipcMain.handle("dst-win:toggle", async (_e, payload) => applyDstToggle(payload));
+  ipcMain.handle("dst-win:cmd", async (e, payload) => {
+    const entry = popoutEntryBySender(e);
+    if (!entry) return { ok: false };
+    sendDstCmd(entry, String((payload && payload.cmd) || ""));
     return { ok: true };
   });
   ipcMain.handle("file:pick", async () => {
@@ -1561,7 +1981,7 @@ function registerIpc() {
     }
     if (patch && patch.rememberTabs !== undefined) clean.rememberTabs = !!patch.rememberTabs;
     if (patch && Array.isArray(patch.homeOrder)) {
-      const allowed = ["audit", "history", "templates", "writing", "quick", "tools", "weather"];
+      const allowed = ["audit", "history", "todo", "templates", "writing", "quick", "tools", "weather"];
       const seen = [];
       for (const k of patch.homeOrder.slice(0, 20)) {
         const key = String(k || "");
@@ -1570,6 +1990,7 @@ function registerIpc() {
       clean.homeOrder = seen;
     }
     if (patch && patch.confirmExit !== undefined) clean.confirmExit = !!patch.confirmExit;
+    if (patch && patch.closeToTray !== undefined) clean.closeToTray = patch.closeToTray !== false;
     if (patch && (patch.askAiProvider === "doubao_work" || patch.askAiProvider === "workbuddy")) {
       clean.askAiProvider = patch.askAiProvider;
     }
@@ -1652,6 +2073,76 @@ function registerIpc() {
     return outPath;
   });
 
+  ipcMain.handle("workbook:export-commented", async (_e, payload) => {
+    const { sessionId } = payload || {};
+    const session = store.loadSession(dataDir, sessionId);
+    if (!session || !session.result) throw new Error("审核结果不存在，无法导出");
+    const src = session.filePath;
+    if (!src || !fs.existsSync(src)) throw new Error("原 Excel 文件不存在或已移动：" + String(src || ""));
+    const sheetName = session.sheet || (session.sheetData && session.sheetData.name) || "";
+    const issues =
+      Array.isArray(session.issues) && session.issues.length
+        ? session.issues
+        : report.buildIssues(session.result, loadAssets().rubric);
+    const normSheet = (s) => String(s == null ? "" : s).replace(/\s+/g, "").trim();
+    const pickAddr = (loc) => {
+      const raw = String(loc || "").replace(/！/g, "!");
+      const i = raw.lastIndexOf("!");
+      const sheet = i > 0 ? raw.slice(0, i) : "";
+      const part = i > 0 ? raw.slice(i + 1) : raw;
+      if (sheet && sheetName && normSheet(sheet) !== normSheet(sheetName)) return "";
+      const addr = part.trim().toUpperCase();
+      return /^[A-Z]{1,3}\d{1,5}$/.test(addr) ? addr : "";
+    };
+    const grouped = new Map();
+    const sevCount = {};
+    for (const it of issues) {
+      sevCount[it.severity || "问题"] = (sevCount[it.severity || "问题"] || 0) + 1;
+      const addr = pickAddr(it.loc);
+      if (!addr) continue;
+      const head =
+        `【${it.severity || "问题"}】${it.id || ""}` +
+        `${it.dimensionName ? " · " + it.dimensionName : ""}` +
+        `${it.ruleId ? " · " + it.ruleId : ""}` +
+        `${it.points ? " · " + it.points + "分" : ""}`;
+      const lines = [head];
+      if (it.current) lines.push(`问题：${it.current}`);
+      if (it.requirement) lines.push(`要求：${it.requirement}`);
+      if (it.suggestion) lines.push(`建议：${it.suggestion}`);
+      if (!grouped.has(addr)) grouped.set(addr, []);
+      grouped.get(addr).push(lines.join("\n"));
+    }
+    if (!grouped.size) throw new Error("审核问题未定位到具体单元格，无法生成批注");
+    const res = session.result || {};
+    const sevText = Object.entries(sevCount)
+      .map(([k, v]) => `${k} ${v}`)
+      .join("、");
+    const summary =
+      `AI 审核意见\n总分：${res.total == null ? "-" : res.total} / 100　等级：${res.grade || "-"}　审核结果：${res.audit_result || "-"}\n` +
+      `共 ${issues.length} 条问题（${sevText}），${grouped.size} 个单元格带批注。\n` +
+      `把鼠标移到带红色三角的单元格上，可查看问题点、标准要求与修改建议。`;
+    const comments = [];
+    const a1 = grouped.get("A1") || [];
+    comments.push({ addr: "A1", text: [summary].concat(a1).join("\n\n────────\n\n") });
+    for (const [addr, arr] of grouped) {
+      if (addr === "A1") continue;
+      comments.push({ addr, text: arr.map((t, i) => (arr.length > 1 ? `（${i + 1}）${t}` : t)).join("\n\n") });
+    }
+    const base = (session.fileName || session.title || "工作方法说明书").replace(/\.(xlsx|xls)$/i, "").replace(/[\\/:*?"<>|]/g, "_");
+    const srcDir = path.dirname(src);
+    const defaultDir = fs.existsSync(srcDir) ? srcDir : store.ensureDir(path.join(dataDir, "exports"));
+    const r = await dialog.showSaveDialog(win, {
+      title: "导出带审核批注的 Excel",
+      defaultPath: path.join(defaultDir, `${base}-批注版.xlsx`),
+      filters: [{ name: "Excel 工作簿", extensions: ["xlsx"] }]
+    });
+    if (r.canceled || !r.filePath) return null;
+    let outPath = r.filePath;
+    if (!/\.xlsx$/i.test(outPath)) outPath += ".xlsx";
+    workbook.exportCommentedWorkbook(src, sheetName, comments, outPath);
+    return outPath;
+  });
+
   ipcMain.handle("result:export", async (_e, payload) => {
     const { sessionId, format } = payload || {};
     const session = store.loadSession(dataDir, sessionId);
@@ -1683,13 +2174,20 @@ function registerIpc() {
 
   ipcMain.handle("templates:list", async () => {
     try {
-      return fs
-        .readdirSync(TEMPLATES_DIR)
-        .filter((name) => /\.xlsx$/i.test(name))
-        .map((name) => {
-          const st = fs.statSync(path.join(TEMPLATES_DIR, name));
-          return { fileName: name, size: st.size };
-        });
+      const map = new Map();
+      const scan = (dir) => {
+        try {
+          for (const name of fs.readdirSync(dir)) {
+            if (!/\.xlsx$/i.test(name)) continue;
+            try {
+              map.set(name, { fileName: name, size: fs.statSync(path.join(dir, name)).size });
+            } catch {}
+          }
+        } catch {}
+      };
+      scan(TEMPLATES_DIR);
+      scan(path.join(onlineAssetsDir(), "templates"));
+      return Array.from(map.values());
     } catch {
       return [];
     }
@@ -1698,7 +2196,8 @@ function registerIpc() {
   ipcMain.handle("templates:download", async (_e, payload) => {
     const name = payload && payload.fileName ? path.basename(String(payload.fileName)) : "";
     if (!name || !/\.xlsx$/i.test(name)) throw new Error("模板文件名无效");
-    const src = path.join(TEMPLATES_DIR, name);
+    const onlineSrc = path.join(onlineAssetsDir(), "templates", name);
+    const src = fs.existsSync(onlineSrc) ? onlineSrc : path.join(TEMPLATES_DIR, name);
     if (!fs.existsSync(src)) throw new Error("模板文件不存在：" + name);
     const dir = isTest && process.env.REVIEW_DOWNLOAD_DIR ? process.env.REVIEW_DOWNLOAD_DIR : app.getPath("downloads");
     fs.mkdirSync(dir, { recursive: true });
@@ -1726,19 +2225,35 @@ function registerIpc() {
 
   ipcMain.handle("standards:manual", async () => {
     try {
-      const parts = [fs.readFileSync(SAFE_RULES_PATH, "utf8")];
-      const kbDir = path.join(__dirname, "..", "assets", "knowledge");
-      const kbFiles = ["sop-procedures.md", "glossary.md"].filter((f) => fs.existsSync(path.join(kbDir, f)));
-      for (const f of kbFiles) parts.push(fs.readFileSync(path.join(kbDir, f), "utf8"));
+      const parts = [fs.readFileSync(assetPath(path.join("rules", "safe-rules.md")), "utf8")];
+      for (const f of ["sop-procedures.md", "glossary.md", "ehs-qbank.md"]) {
+        const p = assetPath(path.join("knowledge", f));
+        if (fs.existsSync(p)) parts.push(fs.readFileSync(p, "utf8"));
+      }
       return { ok: true, raw: parts.join("\n\n") };
     } catch (e) {
       return { ok: false, error: (e && e.message) || String(e) };
     }
   });
 
-  ipcMain.handle("weather:get", async () => {
+  ipcMain.handle("holidays:get", async (_e, payload) => {
     try {
-      return await getWeatherData();
+      const years = payload && Array.isArray(payload.years) ? payload.years : [];
+      return await getHolidays(years);
+    } catch (e) {
+      return { ok: false, error: (e && e.message) || String(e) };
+    }
+  });
+  ipcMain.handle("cal:get", async (_e, force) => {
+    try {
+      return await readWindowsCalendarCached(!!force);
+    } catch (e) {
+      return { ok: false, error: (e && e.message) || String(e) };
+    }
+  });
+  ipcMain.handle("weather:get", async (_e, force) => {
+    try {
+      return await getWeatherData(!!force);
     } catch (e) {
       return { ok: false, error: (e && e.message) || String(e) };
     }
@@ -1784,11 +2299,40 @@ function registerIpc() {
     else if (action === "max") {
       if (win.isMaximized()) win.unmaximize();
       else win.maximize();
+    } else if (action === "hide") {
+      if (tray) {
+        hideToTray();
+      } else {
+        allowClose = true;
+        win.close();
+      }
     } else if (action === "close") {
       allowClose = true;
       win.close();
     }
     return { ok: true, maximized: win.isMaximized() };
+  });
+
+  ipcMain.handle("app:check-update", async () => checkUpdate());
+  ipcMain.handle("content:update", async () => contentUpdate());
+  ipcMain.handle("announce:get", async () => getAnnouncementsPayload());
+  ipcMain.handle("announce:refresh", async () => fetchAnnouncements());
+  ipcMain.handle("announce:dismiss", async (_e, id) => dismissAnnouncement(id));
+  ipcMain.handle("todos:get", async () => {
+    try {
+      const raw = JSON.parse(fs.readFileSync(path.join(dataDir, "todos.json"), "utf8"));
+      return { ok: true, items: sanitizeTodos(raw && raw.items) };
+    } catch {
+      return { ok: true, items: [] };
+    }
+  });
+  ipcMain.handle("todos:save", async (_e, items) => {
+    try {
+      fs.writeFileSync(path.join(dataDir, "todos.json"), JSON.stringify({ items: sanitizeTodos(items) }, null, 2), "utf8");
+      return { ok: true };
+    } catch (e) {
+      return { ok: false, error: (e && e.message) || String(e) };
+    }
   });
 
   ipcMain.handle("edit:action", async (_e, action) => {
@@ -1852,6 +2396,509 @@ function registerIpc() {
   });
 }
 
+// ---------- 更新检查（阿里云 OSS 上的 latest.json） ----------
+function updateConfigured() {
+  return /^https:\/\//i.test(UPDATE_MANIFEST_URL) && !/REPLACE-ME|YOUR-OSS/i.test(UPDATE_MANIFEST_URL);
+}
+function cmpVersion(a, b) {
+  const pa = String(a || "").replace(/^v/i, "").split(/[.\-+]/).map((x) => parseInt(x, 10) || 0);
+  const pb = String(b || "").replace(/^v/i, "").split(/[.\-+]/).map((x) => parseInt(x, 10) || 0);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const x = pa[i] || 0;
+    const y = pb[i] || 0;
+    if (x !== y) return x > y ? 1 : -1;
+  }
+  return 0;
+}
+async function checkUpdate() {
+  const current = app.getVersion();
+  if (!updateConfigured()) {
+    return { ok: false, configured: false, current, message: "暂时无法检查更新" };
+  }
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 10000);
+  try {
+    const res = await fetch(UPDATE_MANIFEST_URL + "?t=" + Date.now(), { cache: "no-store", signal: ctrl.signal });
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    const data = await res.json();
+    const latest = String(data.version || "").replace(/^v/i, "");
+    const hasUpdate = !!latest && cmpVersion(latest, current) > 0;
+    return {
+      ok: true,
+      configured: true,
+      current,
+      latest,
+      hasUpdate,
+      notes: String(data.notes || ""),
+      url: /^https?:\/\//i.test(String(data.url || "")) ? String(data.url) : ""
+    };
+  } catch (e) {
+    return { ok: false, configured: true, current, message: e && e.message ? e.message : "网络异常" };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+async function autoCheckUpdate() {
+  try {
+    const r = await checkUpdate();
+    if (r.ok && r.hasUpdate && win && !win.isDestroyed()) {
+      win.webContents.send("app:update-available", { current: r.current, latest: r.latest, notes: r.notes, url: r.url });
+    }
+  } catch {}
+}
+async function trayCheckUpdate() {
+  showMainWindow();
+  const r = await checkUpdate();
+  const parent = win && !win.isDestroyed() ? win : undefined;
+  if (!r.ok) {
+    if (r.configured === false) {
+      return dialog.showMessageBox(parent, { type: "info", title: "检查更新", message: "暂时无法检查更新", detail: "请稍后再试，或联系作者获取最新版本。" });
+    }
+    return dialog.showMessageBox(parent, { type: "warning", title: "检查更新", message: "检查更新失败", detail: String(r.message || "") });
+  }
+  if (r.hasUpdate) {
+    const detail = (r.notes ? r.notes + "\n\n" : "") + (r.url ? "下载地址：" + r.url : "");
+    const ans = await dialog.showMessageBox(parent, {
+      type: "info",
+      title: "发现新版本",
+      message: "发现新版本 v" + r.latest + "（当前 v" + r.current + "）",
+      detail,
+      buttons: r.url ? ["前往下载", "稍后"] : ["知道了"],
+      defaultId: 0,
+      cancelId: r.url ? 1 : 0
+    });
+    if (r.url && ans.response === 0) shell.openExternal(r.url);
+  } else {
+    dialog.showMessageBox(parent, { type: "info", title: "检查更新", message: "已是最新版本（v" + (r.current || app.getVersion()) + "）" });
+  }
+}
+
+// ---------- 节假日（每天请求一次）与 Windows 本地日历 ----------
+function localDateStr(d) {
+  const x = d || new Date();
+  return x.getFullYear() + "-" + String(x.getMonth() + 1).padStart(2, "0") + "-" + String(x.getDate()).padStart(2, "0");
+}
+function holidaysPath() {
+  return path.join(dataDir, "holidays.json");
+}
+function readHolidaysFile() {
+  try {
+    const j = JSON.parse(fs.readFileSync(holidaysPath(), "utf8"));
+    return j && typeof j === "object" ? j : {};
+  } catch {
+    return {};
+  }
+}
+async function fetchHolidayYear(year) {
+  const res = await fetchWithTimeout("https://timor.tech/api/holiday/year/" + encodeURIComponent(year), 8000);
+  if (!res.ok) throw new Error("HTTP " + res.status);
+  const j = await res.json();
+  if (!j || j.code !== 0 || !j.holiday || typeof j.holiday !== "object") throw new Error("节假日接口返回异常");
+  const map = {};
+  for (const key of Object.keys(j.holiday)) {
+    const h = j.holiday[key];
+    if (!h) continue;
+    let date = String(h.date || "");
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+      const m = String(key).match(/^(\d{1,2})-(\d{1,2})$/);
+      if (!m) continue;
+      date = year + "-" + String(m[1]).padStart(2, "0") + "-" + String(m[2]).padStart(2, "0");
+    }
+    map[date] = { holiday: !!h.holiday, name: String(h.name || "").trim() };
+  }
+  return map;
+}
+async function getHolidays(years) {
+  const today = localDateStr();
+  const data = readHolidaysFile();
+  data.years = data.years && typeof data.years === "object" ? data.years : {};
+  const yNow = new Date().getFullYear();
+  let changed = false;
+  if (data.fetchedDate !== today) {
+    // 每天只自动请求一次：只取当前年份（翻到其他年份时再按需补取）
+    try {
+      data.years[String(yNow)] = await fetchHolidayYear(yNow);
+      changed = true;
+    } catch {}
+    data.fetchedDate = today;
+    changed = true;
+  } else {
+    // 同一天内用户翻到其他还没有数据的年份时才补请求
+    const want = new Set((years || []).map((y) => Number(y)).filter((y) => y >= 2000 && y <= 2100));
+    for (const y of want) {
+      if (data.years[String(y)]) continue;
+      try {
+        data.years[String(y)] = await fetchHolidayYear(y);
+        changed = true;
+      } catch {}
+    }
+  }
+  if (changed) {
+    try {
+      fs.writeFileSync(holidaysPath(), JSON.stringify(data), "utf8");
+    } catch {}
+  }
+  return { ok: true, fetchedDate: data.fetchedDate || "", years: data.years };
+}
+const WIN_CAL_PS = `
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+Add-Type -AssemblyName System.Runtime.WindowsRuntime
+$asTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq "AsTask" -and $_.IsGenericMethod -and $_.GetParameters().Count -eq 1 })[0]
+function Await($WinRtTask, $ResultType) {
+  $asTask = $asTaskGeneric.MakeGenericMethod($ResultType)
+  $netTask = $asTask.Invoke($null, @($WinRtTask))
+  $netTask.Wait(-1) | Out-Null
+  $netTask.Result
+}
+try {
+  [Windows.ApplicationModel.Appointments.AppointmentStore,Windows.ApplicationModel.Appointments,ContentType=WindowsRuntime] | Out-Null
+  $store = Await ([Windows.ApplicationModel.Appointments.AppointmentManager]::RequestStoreAsync([Windows.ApplicationModel.Appointments.AppointmentStoreAccessType]::AllCalendarsReadOnly)) ([Windows.ApplicationModel.Appointments.AppointmentStore])
+  if ($store -eq $null) { throw "无法访问 Windows 日历" }
+  $start = [DateTimeOffset]::Now.AddDays(-14)
+  $range = [TimeSpan]::FromDays(90)
+  $appts = Await ($store.FindAppointmentsAsync($start, $range)) ([System.Collections.Generic.IReadOnlyList[Windows.ApplicationModel.Appointments.Appointment]])
+  $out = @()
+  foreach ($a in $appts) {
+    $st = $a.StartTime.LocalDateTime
+    $en = $st.Add($a.Duration)
+    $out += [pscustomobject]@{
+      date = $st.ToString("yyyy-MM-dd")
+      start = $st.ToString("HH:mm")
+      end = $en.ToString("HH:mm")
+      allDay = [bool]$a.AllDay
+      subject = [string]$a.Subject
+      location = [string]$a.Location
+    }
+  }
+  @{ ok = $true; items = @($out) } | ConvertTo-Json -Compress -Depth 4
+} catch {
+  @{ ok = $false; error = $_.Exception.Message } | ConvertTo-Json -Compress
+}
+`;
+const winCalCache = { at: 0, data: null };
+function readWindowsCalendarRaw() {
+  return new Promise((resolve) => {
+    try {
+      const b64 = Buffer.from(WIN_CAL_PS, "utf16le").toString("base64");
+      execFile(
+        "powershell.exe",
+        ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", b64],
+        { timeout: 30000, windowsHide: true, maxBuffer: 4 * 1024 * 1024 },
+        (err, stdout) => {
+          const text = String(stdout || "").trim();
+          const line = text.split(/\r?\n/).filter((l) => l.trim().startsWith("{")).pop() || "";
+          if (!line) return resolve({ ok: false, error: (err && err.message) || "读取 Windows 日历失败" });
+          try {
+            const j = JSON.parse(line);
+            if (!j || j.ok === false) return resolve({ ok: false, error: (j && j.error) || "读取 Windows 日历失败" });
+            let items = j.items;
+            if (!Array.isArray(items)) items = items ? [items] : [];
+            resolve({ ok: true, items });
+          } catch (e) {
+            resolve({ ok: false, error: "解析 Windows 日历数据失败" });
+          }
+        }
+      );
+    } catch (e) {
+      resolve({ ok: false, error: (e && e.message) || String(e) });
+    }
+  });
+}
+async function readWindowsCalendarCached(force) {
+  if (!force && winCalCache.data && Date.now() - winCalCache.at < 10 * 60 * 1000) return winCalCache.data;
+  const r = await readWindowsCalendarRaw();
+  const out = r.ok ? { ok: true, items: r.items, fetchedAt: Date.now() } : { ok: false, items: [], error: r.error, fetchedAt: Date.now() };
+  winCalCache.at = Date.now();
+  winCalCache.data = out;
+  return out;
+}
+
+// ---------- 知识库 / 模板库在线更新（同一 OSS 基地址下的两个 manifest） ----------
+function contentVersionsPath() {
+  return path.join(dataDir, "content-versions.json");
+}
+function readContentVersions() {
+  try {
+    return JSON.parse(fs.readFileSync(contentVersionsPath(), "utf8")) || {};
+  } catch {
+    return {};
+  }
+}
+function writeContentVersions(v) {
+  try {
+    fs.writeFileSync(contentVersionsPath(), JSON.stringify(v, null, 2), "utf8");
+  } catch {}
+}
+function fetchWithTimeout(url, ms) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), ms || 15000);
+  return fetch(url, { cache: "no-store", signal: ctrl.signal }).finally(() => clearTimeout(timer));
+}
+function safeRelPath(rel) {
+  const s = String(rel || "").replace(/\\/g, "/").trim();
+  if (!s || s.startsWith("/") || /^[a-z]+:/i.test(s)) return "";
+  if (s.split("/").some((p) => p === ".." || p === "" || p === ".")) return "";
+  if (!/\.(md|json|xlsx)$/i.test(s)) return "";
+  return s;
+}
+async function downloadFileTo(url, dest) {
+  const res = await fetchWithTimeout(url, 30000);
+  if (!res.ok) throw new Error("HTTP " + res.status);
+  const buf = Buffer.from(await res.arrayBuffer());
+  if (!buf.length) throw new Error("文件为空");
+  fs.mkdirSync(path.dirname(dest), { recursive: true });
+  const tmp = dest + ".tmp-" + process.pid;
+  fs.writeFileSync(tmp, buf);
+  fs.renameSync(tmp, dest);
+  return buf.length;
+}
+async function contentUpdate() {
+  if (!updateConfigured()) return { ok: false, configured: false, message: "暂时无法检查更新" };
+  const stored = readContentVersions();
+  const out = {
+    ok: true,
+    configured: true,
+    knowledge: { version: "", updated: 0, skipped: false, error: "" },
+    templates: { version: "", updated: 0, skipped: false, error: "" }
+  };
+  const online = onlineAssetsDir();
+
+  // 知识库（rules/、knowledge/、rubric/、prompt/、template/ 等 assets 相对路径）
+  try {
+    const res = await fetchWithTimeout(KNOWLEDGE_MANIFEST_URL);
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    const man = await res.json();
+    const ver = String(man.version || "");
+    const files = Array.isArray(man.files) ? man.files : [];
+    const need =
+      ver !== ((stored.knowledge && stored.knowledge.version) || "") ||
+      files.some((f) => {
+        const rel = safeRelPath(f && (f.path || f.file));
+        return rel && !fs.existsSync(path.join(online, rel));
+      });
+    out.knowledge.version = ver;
+    if (!need) {
+      out.knowledge.skipped = true;
+    } else {
+      let n = 0;
+      for (const f of files) {
+        const rel = safeRelPath(f && (f.path || f.file));
+        if (!rel) continue;
+        const u = new URL(String(f.url || f.path || rel).replace(/^\/+/, ""), KNOWLEDGE_MANIFEST_URL).toString();
+        await downloadFileTo(u, path.join(online, rel));
+        n++;
+      }
+      out.knowledge.updated = n;
+      stored.knowledge = { version: ver, updatedAt: new Date().toISOString() };
+      writeContentVersions(stored);
+      assetsCache = null;
+    }
+  } catch (e) {
+    out.knowledge.error = (e && e.message) || String(e);
+  }
+
+  // 模板库（templates/*.xlsx）
+  try {
+    const res = await fetchWithTimeout(TEMPLATES_MANIFEST_URL);
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    const man = await res.json();
+    const ver = String(man.version || "");
+    const files = Array.isArray(man.files) ? man.files : [];
+    const valid = files
+      .map((f) => ({
+        fileName: path.basename(String((f && (f.fileName || f.file || f.name)) || "")),
+        url: String((f && f.url) || "")
+      }))
+      .filter((f) => /\.xlsx$/i.test(f.fileName));
+    const tdir = path.join(online, "templates");
+    const need =
+      ver !== ((stored.templates && stored.templates.version) || "") ||
+      valid.some((f) => !fs.existsSync(path.join(tdir, f.fileName)));
+    out.templates.version = ver;
+    if (!need) {
+      out.templates.skipped = true;
+    } else {
+      let n = 0;
+      for (const f of valid) {
+        const u = new URL(String(f.url || "files/" + encodeURIComponent(f.fileName)).replace(/^\/+/, ""), TEMPLATES_MANIFEST_URL).toString();
+        await downloadFileTo(u, path.join(tdir, f.fileName));
+        n++;
+      }
+      try {
+        const keep = new Set(valid.map((f) => f.fileName));
+        for (const name of fs.readdirSync(tdir)) {
+          if (/\.xlsx$/i.test(name) && !keep.has(name)) fs.unlinkSync(path.join(tdir, name));
+        }
+      } catch {}
+      out.templates.updated = n;
+      stored.templates = { version: ver, updatedAt: new Date().toISOString() };
+      writeContentVersions(stored);
+    }
+  } catch (e) {
+    out.templates.error = (e && e.message) || String(e);
+  }
+  if (out.knowledge.error && out.templates.error) {
+    return { ...out, ok: false, message: out.knowledge.error + " / " + out.templates.error };
+  }
+  return out;
+}
+async function autoContentUpdate() {
+  try {
+    const r = await contentUpdate();
+    if (r.ok && win && !win.isDestroyed()) {
+      const k = r.knowledge && r.knowledge.updated ? r.knowledge : null;
+      const t = r.templates && r.templates.updated ? r.templates : null;
+      if (k || t) win.webContents.send("app:content-updated", { knowledge: k, templates: t });
+    }
+  } catch {}
+}
+async function trayContentUpdate() {
+  showMainWindow();
+  const r = await contentUpdate();
+  const parent = win && !win.isDestroyed() ? win : undefined;
+  if (!r.ok) {
+    if (r.configured === false) {
+      return dialog.showMessageBox(parent, { type: "info", title: "内容更新", message: "暂时无法检查更新", detail: "请稍后再试，或联系作者获取最新版本。" });
+    }
+    return dialog.showMessageBox(parent, { type: "warning", title: "内容更新", message: "更新知识库 / 模板库失败", detail: String(r.message || "") });
+  }
+  const k = r.knowledge || {};
+  const t = r.templates || {};
+  const lines = [
+    k.error ? "知识库：失败（" + k.error + "）" : k.updated ? "知识库：已更新 " + k.updated + " 个文件（版本 " + (k.version || "-") + "）" : "知识库：已是最新（" + (k.version || "-") + "）",
+    t.error ? "模板库：失败（" + t.error + "）" : t.updated ? "模板库：已更新 " + t.updated + " 个文件（版本 " + (t.version || "-") + "）" : "模板库：已是最新（" + (t.version || "-") + "）"
+  ];
+  dialog.showMessageBox(parent, { type: "info", title: "内容更新", message: "知识库与模板库检查完成", detail: lines.join("\n") });
+}
+
+// ---------- 远程公告（OSS 上的 announcements.json） ----------
+// 文件格式：{ items: [{ id, text, type?: "info"|"warn", url?, linkText?, startAt?, endAt? }] }（也兼容直接是数组）
+function announcementsCachePath() {
+  return path.join(dataDir, "announcements-cache.json");
+}
+function announcementsStatePath() {
+  return path.join(dataDir, "announcements-state.json");
+}
+function readAnnouncementsDismissed() {
+  try {
+    const j = JSON.parse(fs.readFileSync(announcementsStatePath(), "utf8"));
+    const arr = j && Array.isArray(j.dismissed) ? j.dismissed : [];
+    return arr.map((x) => String(x || "").slice(0, 60)).filter(Boolean).slice(0, 200);
+  } catch {
+    return [];
+  }
+}
+function writeAnnouncementsDismissed(list) {
+  try {
+    fs.writeFileSync(announcementsStatePath(), JSON.stringify({ dismissed: list }, null, 2), "utf8");
+  } catch {}
+}
+function sanitizeAnnouncements(raw) {
+  const arr = Array.isArray(raw) ? raw : raw && Array.isArray(raw.items) ? raw.items : [];
+  const out = [];
+  const seen = new Set();
+  for (const it of arr) {
+    if (!it || typeof it !== "object") continue;
+    const id = String(it.id == null ? "" : it.id).trim().slice(0, 60);
+    const text = String(it.text || it.content || "").trim().slice(0, 500);
+    if (!id || !text || seen.has(id)) continue;
+    seen.add(id);
+    const rawUrl = String(it.url || "").trim();
+    out.push({
+      id,
+      text,
+      type: it.type === "warn" ? "warn" : "info",
+      url: /^https?:\/\//i.test(rawUrl) ? rawUrl.slice(0, 1000) : "",
+      linkText: String(it.linkText || "").trim().slice(0, 30),
+      startAt: String(it.startAt || "").trim().slice(0, 32),
+      endAt: String(it.endAt || "").trim().slice(0, 32)
+    });
+    if (out.length >= 50) break;
+  }
+  return out;
+}
+function getAnnouncementsPayload() {
+  let items = [];
+  try {
+    const j = JSON.parse(fs.readFileSync(announcementsCachePath(), "utf8"));
+    items = sanitizeAnnouncements(j && j.items);
+  } catch {}
+  return { ok: true, configured: updateConfigured(), items, dismissed: readAnnouncementsDismissed() };
+}
+async function fetchAnnouncements() {
+  if (!updateConfigured()) return { ok: false, configured: false, items: null, dismissed: readAnnouncementsDismissed(), message: "暂时无法获取消息" };
+  try {
+    const res = await fetchWithTimeout(ANNOUNCEMENTS_URL, 10000);
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    const data = await res.json();
+    const items = sanitizeAnnouncements(data);
+    try {
+      fs.writeFileSync(announcementsCachePath(), JSON.stringify({ fetchedAt: new Date().toISOString(), items }, null, 2), "utf8");
+    } catch {}
+    const payload = { ok: true, configured: true, items, dismissed: readAnnouncementsDismissed() };
+    if (win && !win.isDestroyed()) win.webContents.send("app:announcements", payload);
+    return payload;
+  } catch (e) {
+    return { ok: false, configured: true, items: null, dismissed: readAnnouncementsDismissed(), message: (e && e.message) || String(e) };
+  }
+}
+function dismissAnnouncement(id) {
+  const key = String(id || "").trim().slice(0, 60);
+  const list = readAnnouncementsDismissed();
+  if (!key) return { ok: false, dismissed: list };
+  if (!list.includes(key)) {
+    list.push(key);
+    writeAnnouncementsDismissed(list.slice(-200));
+  }
+  return { ok: true, dismissed: readAnnouncementsDismissed() };
+}
+
+// ---------- 常驻托盘 ----------
+function showMainWindow() {
+  if (!win || win.isDestroyed()) return;
+  if (win.isMinimized()) win.restore();
+  win.show();
+  win.focus();
+}
+function hideToTray() {
+  if (!win || win.isDestroyed()) return;
+  win.hide();
+}
+function quitApp() {
+  allowClose = true;
+  if (tray) {
+    try {
+      tray.destroy();
+    } catch {}
+    tray = null;
+  }
+  app.quit();
+}
+function createTray() {
+  if (tray) return tray;
+  try {
+    const iconPath = path.join(PROJECT_ROOT, "build", "icon.png");
+    let img = nativeImage.createFromPath(iconPath);
+    if (!img.isEmpty()) img = img.resize({ width: 16, height: 16 });
+    tray = new Tray(img);
+    tray.setToolTip("工作方法说明书审核工具 v" + app.getVersion());
+    tray.setContextMenu(
+      Menu.buildFromTemplate([
+        { label: "打开主界面", click: () => showMainWindow() },
+        { label: "检查更新", click: () => trayCheckUpdate() },
+        { label: "更新知识库与模板库", click: () => trayContentUpdate() },
+        { type: "separator" },
+        { label: "退出应用", click: () => quitApp() }
+      ])
+    );
+    tray.on("click", () => showMainWindow());
+    tray.on("double-click", () => showMainWindow());
+  } catch (e) {
+    tray = null;
+  }
+  return tray;
+}
+
 function createWindow() {
   const area = screen.getPrimaryDisplay().workAreaSize;
   const statePath = path.join(dataDir, "window.json");
@@ -1901,7 +2948,28 @@ function createWindow() {
   win.once("ready-to-show", () => {
     if (!isTest) win.show();
   });
+  const sendMaxState = () => {
+    if (win && !win.isDestroyed()) win.webContents.send("window:max-state", win.isMaximized());
+  };
+  win.on("maximize", sendMaxState);
+  win.on("unmaximize", sendMaxState);
+  const saveWinState = () => {
+    try {
+      const b = win.getContentBounds();
+      fs.writeFileSync(statePath, JSON.stringify({ width: b.width, height: b.height, maximized: win.isMaximized() }), "utf8");
+    } catch {}
+  };
   win.on("close", (e) => {
+    let closeToTray = true;
+    try {
+      closeToTray = store.getSettings(dataDir).closeToTray !== false;
+    } catch {}
+    if (!allowClose && tray && closeToTray) {
+      e.preventDefault();
+      saveWinState();
+      hideToTray();
+      return;
+    }
     if (!allowClose) {
       const wc = win && win.webContents;
       if (wc && !wc.isDestroyed() && !wc.isCrashed() && !wc.isLoading()) {
@@ -1910,10 +2978,7 @@ function createWindow() {
         return;
       }
     }
-    try {
-      const b = win.getContentBounds();
-      fs.writeFileSync(statePath, JSON.stringify({ width: b.width, height: b.height, maximized: win.isMaximized() }), "utf8");
-    } catch {}
+    saveWinState();
   });
   win.loadFile(path.join(PROJECT_ROOT, "renderer", "index.html"));
 
@@ -1973,22 +3038,89 @@ if (!gotLock) {
     protocol.handle(INTERNAL_SCHEME, async (request) => {
       try {
         const u = new URL(request.url);
-        if (u.host !== "forum") return new Response("Not Found", { status: 404 });
-        const data = await fs.promises.readFile(FORUM_PAGE_PATH);
-        return new Response(data, {
-          status: 200,
-          headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" }
-        });
+        if (u.host === "forum") {
+          const data = await fs.promises.readFile(FORUM_PAGE_PATH);
+          return new Response(data, {
+            status: 200,
+            headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" }
+          });
+        }
+        if (u.host === "promo") {
+          const PROMO_DIR = path.join(PROJECT_ROOT, "renderer", "promo");
+          const rel = decodeURIComponent(u.pathname || "/").replace(/^\/+/, "") || "wenzhou-promo.html";
+          const file = path.resolve(PROMO_DIR, rel);
+          if (file !== PROMO_DIR && !file.startsWith(PROMO_DIR + path.sep)) {
+            return new Response("Not Found", { status: 404 });
+          }
+          const ext = path.extname(file).toLowerCase();
+          const MIME = {
+            ".html": "text/html; charset=utf-8",
+            ".css": "text/css; charset=utf-8",
+            ".js": "text/javascript; charset=utf-8",
+            ".json": "application/json; charset=utf-8",
+            ".png": "image/png",
+            ".jpg": "image/jpeg",
+            ".jpeg": "image/jpeg",
+            ".webp": "image/webp",
+            ".svg": "image/svg+xml",
+            ".mp3": "audio/mpeg",
+            ".ogg": "audio/ogg",
+            ".wav": "audio/wav",
+            ".ico": "image/x-icon"
+          };
+          const data = await fs.promises.readFile(file);
+          return new Response(data, {
+            status: 200,
+            headers: { "content-type": MIME[ext] || "application/octet-stream", "cache-control": "no-store" }
+          });
+        }
+        return new Response("Not Found", { status: 404 });
       } catch {
         return new Response("Not Found", { status: 404 });
       }
     });
     session.defaultSession.setPermissionRequestHandler((_wc, _perm, cb) => cb(false));
     session.defaultSession.setPermissionCheckHandler(() => false);
+    try {
+      session.defaultSession.setSpellCheckerEnabled(false);
+      session.defaultSession.setSpellCheckerLanguages([]);
+    } catch {}
+    // 屏蔽内嵌网页里的 Google 统计/广告请求：国内网络下这些请求会被重置，导致终端刷 SSL 握手失败（net_error -101）报错，且对页面功能无影响
+    const TRACKER_BLOCK_RE =
+      /^https?:\/\/(?:[a-z0-9-]+\.)*(?:google-analytics\.com|googletagmanager\.com|doubleclick\.net|googlesyndication\.com|googleadservices\.com)(?::\d+)?\//i;
+    const GOOGLE_TRACK_PATH_RE =
+      /^https?:\/\/(?:[a-z0-9-]+\.)*google\.[a-z]{2,3}(?:\.[a-z]{2})?\/(?:ccm|rmkt|pagead|ads|gtag|gen_204|collect)(?:[/?#]|$)/i;
+    try {
+      session.defaultSession.webRequest.onBeforeRequest({ urls: ["http://*/*", "https://*/*"] }, (details, cb) => {
+        const u = details.url || "";
+        cb({ cancel: TRACKER_BLOCK_RE.test(u) || GOOGLE_TRACK_PATH_RE.test(u) });
+      });
+    } catch {}
     session.defaultSession.on("will-download", (e) => e.preventDefault());
     registerIpc();
     createWindow();
+    if (!isTest) {
+      createTray();
+      setTimeout(() => autoCheckUpdate(), 6000);
+      setTimeout(() => autoContentUpdate(), 9000);
+      setTimeout(() => fetchAnnouncements().catch(() => {}), 9500);
+      // 每 30 分钟静默刷新一次消息（窗口隐藏到托盘时不请求，省流量）
+      setInterval(() => {
+        if (win && !win.isDestroyed() && win.isVisible()) fetchAnnouncements().catch(() => {});
+      }, 30 * 60 * 1000);
+    }
   });
 
-  app.on("window-all-closed", () => app.quit());
+  app.on("window-all-closed", () => {
+    if (isTest) return app.quit();
+    if (!tray || allowClose) {
+      if (tray) {
+        try {
+          tray.destroy();
+        } catch {}
+        tray = null;
+      }
+      app.quit();
+    }
+  });
 }

@@ -21,13 +21,29 @@
     { key: "sop_ra", name: "风险评估", group: "SOP 规程" },
     { key: "sop_tm1", name: "物料搬运与人机工程", group: "培训材料" },
     { key: "sop_tm2", name: "事故事件报告", group: "培训材料" },
-    { key: "glossary", name: "术语与缩写", group: "速查" }
+    { key: "glossary", name: "术语与缩写", group: "速查" },
+    { key: "qa_el", name: "用电安全", group: "EHS 题库知识" },
+    { key: "qa_hw", name: "动火与消防", group: "EHS 题库知识" },
+    { key: "qa_cs", name: "有限空间", group: "EHS 题库知识" },
+    { key: "qa_wh", name: "高处作业", group: "EHS 题库知识" },
+    { key: "qa_lt", name: "机械与起重吊装", group: "EHS 题库知识" },
+    { key: "qa_ch", name: "化学品管理", group: "EHS 题库知识" },
+    { key: "qa_tr", name: "交通与车辆", group: "EHS 题库知识" },
+    { key: "qa_hl", name: "职业健康与防护", group: "EHS 题库知识" },
+    { key: "qa_en", name: "环保与卫生", group: "EHS 题库知识" },
+    { key: "qa_em", name: "应急与事故管理", group: "EHS 题库知识" },
+    { key: "qa_ct", name: "承包商与作业许可", group: "EHS 题库知识" },
+    { key: "qa_gn", name: "通用安全与行为", group: "EHS 题库知识" }
   ];
   const GROUPS = [
     { title: "核心规则", keys: ["basics", "scoring", "deduct", "workflow", "output"] },
     { title: "参考手册", keys: ["measures", "sop", "checklist"] },
     { title: "SOP 规程", keys: ["sop_el", "sop_wp", "sop_cs", "sop_wh", "sop_hw", "sop_lt", "sop_ch", "sop_ra"] },
     { title: "培训材料", keys: ["sop_tm1", "sop_tm2"] },
+    {
+      title: "EHS 题库知识",
+      keys: ["qa_el", "qa_hw", "qa_cs", "qa_wh", "qa_lt", "qa_ch", "qa_tr", "qa_hl", "qa_en", "qa_em", "qa_ct", "qa_gn"]
+    },
     { title: "速查", keys: ["glossary"] }
   ];
   const HOT_QUERIES = ["动火", "高处作业", "有限空间", "临时用电", "上锁挂牌", "缩写", "PPE", "工伤", "人机工程", "重点扣分"];
@@ -110,7 +126,7 @@
     let m;
     if ((m = text.match(/^(\d+\.\d+)\s+(.+)$/))) return { code: m[1], title: m[2] };
     if ((m = text.match(/^(C-LIB-\d+[A-Z]?|C-SOP-\d+|C\.\d+)\s+(.+)$/))) return { code: m[1], title: m[2] };
-    if ((m = text.match(/^(SOP-(?:EL|WP|CS|WH|HW|LT|CH|RA|TM1|TM2)-\d+|KB-GL-\d+)\s+(.+)$/))) return { code: m[1], title: m[2] };
+    if ((m = text.match(/^(SOP-(?:EL|WP|CS|WH|HW|LT|CH|RA|TM1|TM2)-\d+|KB-GL-\d+|KB-QA-[A-Z]{2}-\d+)\s+(.+)$/))) return { code: m[1], title: m[2] };
     if ((m = text.match(/^(D\d+)\s+(.+)$/))) return { code: m[1], title: m[2] };
     if ((m = text.match(/^附录\s*([A-F])[：:]\s*(.+)$/))) return { code: "附录 " + m[1], title: m[2] };
     if ((m = text.match(/^([一二三四五六七八九十]+)、\s*(.+)$/))) return { code: m[1], title: m[2] };
@@ -130,6 +146,14 @@
     if (/^SOP-TM1-/.test(text)) return "sop_tm1";
     if (/^SOP-TM2-/.test(text)) return "sop_tm2";
     if (/^KB-GL-/.test(text)) return "glossary";
+    const qa = text.match(/^KB-QA-([A-Z]{2})-/);
+    if (qa) {
+      const map = {
+        EL: "qa_el", HW: "qa_hw", CS: "qa_cs", WH: "qa_wh", LT: "qa_lt", CH: "qa_ch",
+        TR: "qa_tr", HL: "qa_hl", EN: "qa_en", EM: "qa_em", CT: "qa_ct", GN: "qa_gn"
+      };
+      return map[qa[1]] || "qa_gn";
+    }
     if (/^4\.2(\s|$)/.test(text) || /^C\.10(\s|$)/.test(text)) return "deduct";
     if (/^C-LIB-/.test(text) || /^C\.0(\s|$)/.test(text) || /^附录\s*A[：:]/.test(text)) return "measures";
     if (/^C-SOP-/.test(text) || /^附录\s*C[：:]/.test(text)) return "sop";
@@ -306,6 +330,7 @@
       if (/^第二部分/.test(hd.text)) { part = "第二部分 · 审核参考手册"; currentH2 = ""; continue; }
       if (/^第三部分/.test(hd.text)) { part = "第三部分 · SOP 规程与培训材料"; currentH2 = ""; continue; }
       if (/^第四部分/.test(hd.text)) { part = "第四部分 · 术语与缩写"; currentH2 = ""; continue; }
+      if (/^第五部分/.test(hd.text)) { part = "第五部分 · EHS 题库知识"; currentH2 = ""; continue; }
       if (hd.level === 1) continue;
       if (hd.level === 2) currentH2 = hd.text;
       if (!body) continue;

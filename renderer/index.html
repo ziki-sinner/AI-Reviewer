@@ -22,8 +22,9 @@
       <button id="winMin" class="win-btn" title="最小化">
         <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M5 12h14"/></svg>
       </button>
-      <button id="winMax" class="win-btn" title="最大化 / 还原">
-        <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><rect x="5" y="5" width="14" height="14" rx="1.5"/></svg>
+      <button id="winMax" class="win-btn" title="最大化">
+        <svg class="ico-max" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><rect x="5" y="5" width="14" height="14" rx="1.5"/></svg>
+        <svg class="ico-restore" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><rect x="4.5" y="8.5" width="11" height="11" rx="1.5"/><path d="M8.5 8.5V6a1 1 0 0 1 1-1h9a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H16"/></svg>
       </button>
       <button id="winClose" class="win-btn close" title="关闭">
         <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>
@@ -42,10 +43,27 @@
   <!-- ============ 首页：上传 + 选工作表 ============ -->
   <div id="homeView" class="wb-home">
     <div class="wb-home-inner">
+      <div id="annBanner" class="wb-ann-banner" hidden>
+        <span id="annBannerTag" class="wb-ann-tag">消息</span>
+        <span id="annBannerText" class="wb-ann-text"></span>
+        <button id="annBannerLink" class="wb-ann-link" type="button" hidden></button>
+        <button id="annBannerClose" class="wb-ann-close" type="button" title="不再提示这条消息" aria-label="关闭消息">×</button>
+      </div>
       <div class="wb-home-top">
         <div class="wb-hero">
           <h1>工作方法说明书审核</h1>
           <p>上传承包商《工作方法说明书（S.A.F.E）》Excel，选择要审核的工作表，自动给出评分、审核结果与逐条修改建议。</p>
+        </div>
+        <div class="wb-ann-entry-wrap">
+          <button id="btnAnnHistory" class="wb-ann-entry" type="button" title="消息历史">
+            <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9a6 6 0 1 1 12 0c0 5 2 6.2 2 6.2H4S6 14 6 9Z"/><path d="M10 19a2.1 2.1 0 0 0 4 0"/></svg>
+            <span>消息</span>
+            <i id="annDot" class="wb-ann-dot" hidden></i>
+          </button>
+          <div id="annHistoryPanel" class="wb-ann-panel" hidden>
+            <div class="wb-ann-panel-head">消息历史</div>
+            <div id="annHistoryList" class="wb-ann-list"></div>
+          </div>
         </div>
       </div>
 
@@ -59,7 +77,7 @@
       <div id="homeAuditSlot" class="wb-home-audit">
       <div id="dropZone" class="wb-drop">
         <div class="wb-drop-plus">＋</div>
-        <div class="wb-drop-title">把工作方法说明书拖到这里</div>
+        <div class="wb-drop-title">把工作方法说明书拖到这里（支持微信直接拖拽）</div>
         <div class="wb-drop-sub">或 <button id="btnPickFile" class="wb-link" type="button">点击选择文件</button>　支持 .xlsx / .xls</div>
         <div id="homeModelBar" class="wb-drop-model" title="当前模型">
           <span class="wb-home-model-ico" aria-hidden="true">
@@ -121,6 +139,49 @@
         <div id="homeHistoryList" class="wb-recent-list"></div>
       </div>
 
+      <div id="homeTodo" class="wb-home-todo">
+        <div class="wb-todo-head">
+          <div class="wb-tpl-head-main">
+            <span class="wb-quick-title">日程与待办</span>
+            <span id="todoToday" class="wb-quick-sub"></span>
+          </div>
+        </div>
+        <div class="wb-todo-card">
+          <div class="wb-todo-cols">
+            <div class="wb-cal">
+              <div class="wb-cal-head">
+                <button id="calPrev" class="wb-cal-nav" type="button" title="上个月">‹</button>
+                <span id="calTitle" class="wb-cal-title">—</span>
+                <button id="calNext" class="wb-cal-nav" type="button" title="下个月">›</button>
+                <button id="calTodayBtn" class="wb-cal-today" type="button" title="回到今天并选中">今天</button>
+              </div>
+              <div class="wb-cal-week"><span>一</span><span>二</span><span>三</span><span>四</span><span>五</span><span class="we">六</span><span class="we">日</span></div>
+              <div id="calGrid" class="wb-cal-grid"></div>
+              <div class="wb-cal-legend">
+                <span><i class="lg-dot todo"></i>待办</span>
+                <span><i class="lg-dot win"></i>Windows 日历</span>
+                <span><i class="lg-tag hui">休</i>节假日</span>
+                <span><i class="lg-tag ban">班</i>调休</span>
+              </div>
+              <div class="wb-cal-foot">
+                <span id="calSource" class="wb-cal-source"></span>
+                <button id="calReload" class="wb-cal-reload" type="button" title="重新读取 Windows 本地日历">刷新日历</button>
+              </div>
+            </div>
+            <div class="wb-todo-right">
+              <div class="wb-todo-add">
+                <input id="todoInput" type="text" maxlength="200" placeholder="添加待办，回车保存" aria-label="添加待办" />
+                <input id="todoDue" type="text" readonly aria-label="截止日期（跟随日历选中）" title="跟随日历选中的日期，点击日历切换" placeholder="未选日期（点日历选）" />
+                <button id="btnTodoAdd" class="btn-primary" type="button">添加</button>
+              </div>
+              <div id="calFilterBar" class="wb-cal-filter" hidden></div>
+              <div id="calEvents" class="wb-cal-events" hidden></div>
+              <div id="todoList" class="wb-todo-list" aria-live="polite"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+
       <div id="homeTemplates" class="wb-home-templates">
         <div class="wb-tpl-head">
           <div class="wb-tpl-head-main">
@@ -173,12 +234,13 @@
           <span class="wb-quick-title">快捷入口</span>
           <span class="wb-quick-sub">DST EHS · 搜索引擎 · 常用站点</span>
         </div>
-        <button type="button" class="wb-dst-card" data-home-link="dst" title="打开 DST EHS 平台">
+        <button type="button" class="wb-dst-card" data-home-link="dst" title="打开 DST EHS 平台，已适配工作方法说明书一键填写">
           <span class="wb-dst-ico" aria-hidden="true">D</span>
           <span class="wb-dst-main">
             <span class="wb-dst-name">DST EHS 平台</span>
-            <span class="wb-dst-desc">百威英博 EHS 管理系统 · ehs.ab-inbev.cn</span>
+            <span class="wb-dst-desc">百威英博 EHS 管理系统 · 已适配工作方法说明书一键填写</span>
           </span>
+          <span class="wb-quick-tag wb-dst-tag">已适配一键填写</span>
           <span class="wb-dst-go">进入平台
             <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5"/></svg>
           </span>
@@ -207,13 +269,13 @@
       </div>
 
       <div id="homeTools" class="wb-home-tools">
-        <button id="btnOpenConverter" class="wb-home-tool" type="button" title="打开单位换算">
+        <button id="btnOpenConverter" class="wb-home-tool" type="button" title="打开实用工具：单位换算、安全/环境法规查询">
           <span class="wb-home-tool-ico" aria-hidden="true">
-            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="3" width="14" height="18" rx="2.5"/><path d="M8 7h8M8 11h2M12 11h2M16 11h.01M8 14h2M12 14h2M16 14h.01M8 17h2M12 17h2M16 17h.01"/></svg>
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M12 2.8v3M12 18.2v3M2.8 12h3M18.2 12h3M5.5 5.5l2.1 2.1M16.4 16.4l2.1 2.1M18.5 5.5l-2.1 2.1M7.6 16.4l-2.1 2.1"/></svg>
           </span>
           <span class="wb-home-tool-main">
-            <span class="wb-home-tool-name">单位换算</span>
-            <span class="wb-home-tool-desc">压力、浓度、温度、风速、长度、面积、体积、质量、流量</span>
+            <span class="wb-home-tool-name">实用工具</span>
+            <span class="wb-home-tool-desc">单位换算 · 安全/环境法规官方查询</span>
           </span>
           <span class="wb-home-tool-go">打开
             <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5"/></svg>
@@ -307,6 +369,7 @@
           <div class="wb-ov-actions">
             <button id="btnEditDoc" class="wb-btn accent" type="button">修改说明书</button>
             <button id="btnExportModifiedTop" class="wb-btn primary" type="button" hidden>导出修改后的 Excel</button>
+            <button id="btnExportCommentedTop" class="wb-btn" type="button" hidden>导出批注版 Excel</button>
             <button id="btnExportHtml" class="wb-btn" type="button">导出审核报告 (HTML)</button>
             <button id="btnCopyAll" class="wb-btn ghost" type="button">复制全部问题</button>
             <button id="btnShowRaw" class="wb-btn ghost" type="button" hidden>模型输出</button>
@@ -396,15 +459,20 @@
         <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v16H6.5A2.5 2.5 0 0 0 4 21.5z"/><path d="M8 8h8M8 12h6"/></svg>
         投喂规则
       </button>
+      <button id="btnDstExt" class="wb-web-icon dst-ext-btn" type="button" title="DST 脚本扩展：管理自动填写 / 工厂切换 / 表单模板" hidden>
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10 4.5a2 2 0 1 1 4 0V6h3.2a1.3 1.3 0 0 1 1.3 1.3V10h1.5a2 2 0 1 1 0 4h-1.5v3.2a1.3 1.3 0 0 1-1.3 1.3H14v-1.5a2 2 0 1 0-4 0V18.5H6.8a1.3 1.3 0 0 1-1.3-1.3V14h1.5a2 2 0 1 0 0-4H5.5V7.3A1.3 1.3 0 0 1 6.8 6H10z"/></svg>
+      </button>
       <button id="btnWebPopout" class="wb-btn small" type="button" title="把当前页面弹出为独立窗口">
         <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M14 5h5v5M19 5l-8 8M11 5H7a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-4"/></svg>
         在独立窗口打开
       </button>
     </div>
-    <div id="webHost" class="wb-web-host">
-      <div class="wb-web-placeholder">
-        <span class="wb-spinner"></span>
-        <span id="webPlaceholderText">正在加载页面…</span>
+    <div class="wb-web-body">
+      <div id="webHost" class="wb-web-host">
+        <div class="wb-web-placeholder">
+          <span class="wb-spinner"></span>
+          <span id="webPlaceholderText">正在加载页面…</span>
+        </div>
       </div>
     </div>
   </div>
@@ -413,6 +481,10 @@
   <div id="settingsView" class="settings-view" hidden>
     <aside class="settings-nav">
       <div class="settings-nav-title">设置</div>
+      <button class="snav-item" data-sec="misc" type="button">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="7" height="7" rx="1.6"/><rect x="13" y="4" width="7" height="7" rx="1.6"/><rect x="4" y="13" width="7" height="7" rx="1.6"/><rect x="13" y="13" width="7" height="7" rx="1.6"/></svg>
+        <span>通用</span>
+      </button>
       <div class="snav-group">接口</div>
       <button class="snav-item active" data-sec="model" type="button">
         <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"/><circle cx="12" cy="12" r="3.2"/></svg>
@@ -423,28 +495,14 @@
         <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4h14v16H5z"/><path d="M8.5 9h7M8.5 12.5h7M8.5 16h4"/></svg>
         <span>附加审核要求</span>
       </button>
-      <button class="snav-item snav-sep" data-sec="misc" type="button">
-        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="7" height="7" rx="1.6"/><rect x="13" y="4" width="7" height="7" rx="1.6"/><rect x="4" y="13" width="7" height="7" rx="1.6"/><rect x="13" y="13" width="7" height="7" rx="1.6"/></svg>
-        <span>其他</span>
-      </button>
       <button class="snav-item" data-sec="about" type="button">
         <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></svg>
         <span>关于</span>
       </button>
       <button class="snav-item" data-sec="feedback" type="button">
         <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H8l-4 4V5a2 2 0 0 1 2-2h13a2 2 0 0 1 2 2z"/><path d="M8 8.5h9M8 12h6"/></svg>
-        <span>反馈与作者</span>
+        <span>支持与反馈</span>
       </button>
-      <button class="snav-item" data-sec="thanks" type="button">
-        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20s-7-4.4-7-9.3A4 4 0 0 1 12 8a4 4 0 0 1 7 2.7C19 15.6 12 20 12 20z"/></svg>
-        <span>致谢</span>
-      </button>
-      <div class="snav-foot">
-        <button id="btnCloseSettings" class="snav-item" type="button">
-          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5M11 18l-6-6 6-6"/></svg>
-          <span>退出设置</span>
-        </button>
-      </div>
     </aside>
 
     <section class="settings-content">
@@ -547,8 +605,23 @@
             <div class="card-title">退出应用</div>
             <div class="set-row">
               <div class="set-label">
+                <div class="lbl">关闭窗口时</div>
+                <div class="desc">最小化到托盘：点关闭按钮只隐藏窗口，应用继续在系统托盘运行，需从托盘右键菜单「退出应用」才真正退出；直接退出应用：点关闭按钮按下方「退出前提示确认」的设置退出。</div>
+              </div>
+              <div class="set-control askai-ctl">
+                <div class="select-wrap">
+                  <select id="setCloseToTray">
+                    <option value="tray">最小化到托盘</option>
+                    <option value="quit">直接退出应用</option>
+                  </select>
+                  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
+                </div>
+              </div>
+            </div>
+            <div class="set-row">
+              <div class="set-label">
                 <div class="lbl">退出前提示确认</div>
-                <div class="desc">开启时点击关闭按钮会先弹出确认提示；关闭后点击关闭直接退出应用（退出前仍会保存当前标签页）。</div>
+                <div class="desc">仅当「关闭窗口时」选择直接退出应用时生效：开启时点击关闭按钮会先弹出确认提示；关闭后点击关闭直接退出应用（退出前仍会保存当前标签页）。</div>
               </div>
               <div class="set-control"><label class="switch"><input id="setConfirmExit" type="checkbox" /><span class="slider"></span></label></div>
             </div>
@@ -572,12 +645,12 @@
             </div>
           </div>
           <div class="card" style="margin-top:16px">
-            <div class="card-title">安全论坛</div>
+            <div class="card-title">宣传页</div>
             <div class="set-row">
               <div class="set-label">
-                <div class="lbl">安全论坛 · Liquid Glass</div>
+                <div class="lbl">百威温州宣传页</div>
               </div>
-              <div class="set-control"><button id="btnOpenForum" class="wb-btn accent" type="button">打开安全论坛</button></div>
+              <div class="set-control"><button id="btnOpenPromo" class="wb-btn accent" type="button">打开宣传页</button></div>
             </div>
           </div>
         </div>
@@ -588,6 +661,29 @@
             <div class="set-row">
               <div class="set-label"><div class="lbl">版本</div></div>
               <div class="set-control"><div class="static-val" id="aboutVersion">-</div></div>
+            </div>
+            <div class="set-row">
+              <div class="set-label"><div class="lbl">检查更新</div><div class="desc">检查是否有新版本可用</div></div>
+              <div class="set-control">
+                <div class="upd-row">
+                  <div class="upd-btns">
+                    <button id="btnCheckUpdate" class="btn-ghost" type="button">检查更新</button>
+                    <button id="btnGotoUpdate" class="btn-ghost" type="button" hidden>前往下载</button>
+                  </div>
+                  <span id="updateStatus" class="upd-status"></span>
+                </div>
+              </div>
+            </div>
+            <div class="set-row">
+              <div class="set-label"><div class="lbl">知识库、模板库与审核规则更新</div><div class="desc">下载最新的知识库（SOP/术语）、审核规则与模板库文件</div></div>
+              <div class="set-control">
+                <div class="upd-row">
+                  <div class="upd-btns">
+                    <button id="btnCheckContent" class="btn-ghost" type="button">检查内容更新</button>
+                  </div>
+                  <span id="contentStatus" class="upd-status"></span>
+                </div>
+              </div>
             </div>
             <div class="set-row">
               <div class="set-label"><div class="lbl">评分规则版本</div><div class="desc">来源 assets/rubric/rubric.json</div></div>
@@ -637,24 +733,12 @@
         </div>
 
         <div class="settings-pane" data-pane="feedback" hidden>
-          <div class="card fb-card">
-            <div class="fb-author">
-              <span class="fb-avatar"><img data-icon="author" alt="作者头像" draggable="false" /></span>
-              <div class="fb-author-main">
-                <div class="fb-author-name">Ziki</div>
-                <div class="fb-quotes">
-                  <p class="fb-quote">从来我心里一直有个人，他费尽力气，就是不想成为什么人。<span class="fb-quote-by">—— 阿尔贝·加缪</span></p>
-                </div>
-              </div>
-            </div>
-          </div>
-
           <div class="card">
             <div class="card-title">联系与反馈</div>
             <div class="set-row">
               <div class="set-label">
                 <div class="lbl">QQ 邮箱</div>
-                <div class="desc">也可以发邮件，方便附上截图或说明书样本</div>
+                <div class="desc">欢迎通过邮箱反馈问题或 BUG，也可以与作者交流使用体验和改进想法。</div>
               </div>
               <div class="set-control">
                 <button id="btnCopyMail" class="fb-copy-btn" type="button" title="点击复制 QQ 邮箱">
@@ -697,8 +781,8 @@
             <div class="fb-support">
               <div class="fb-support-main">
                 <div class="card-title">支持作者</div>
-                <p>这个工具免费给大家用，但每一次发版更新并不是零成本：安装包和更新文件放在阿里云 OSS 上，每多一次下载就多一份流量费；之后的扫码上传、公告通知也都要靠它撑着。</p>
-                <p>如果它在工作里确实帮到了你、替你省下了时间，愿意的话可以扫码请作者喝杯咖啡。金额随意、完全自愿，不支持也不会影响任何功能的使用。</p>
+                <p>工具免费使用，安装包及更新文件托管于阿里云OSS，每次您的下载与更新都会产生流量费用。</p>
+                <p>如果您觉得工具有用，欢迎扫码请作者喝杯咖啡，金额随意、完全自愿；是否支持均不影响任何功能使用。</p>
                 <p class="fb-support-note">微信扫码 · 收款人显示为「子期（**祖）」 · 所有支持都会用在流量和后续更新上</p>
               </div>
               <div class="fb-qr">
@@ -707,42 +791,44 @@
               </div>
             </div>
           </div>
-        </div>
 
-        <div class="settings-pane" data-pane="thanks" hidden>
           <div class="card thx-card">
             <div class="thx-kicker">特别感谢</div>
-            <div class="thx-name">致林龙锟经理</div>
-            <div class="thx-role">HSS 经理 · 中级注册安全工程师</div>
-            <p class="thx-message">进入这份工作以来，我还有许多需要学习和积累的地方。无论是工作思路的梳理，还是具体问题的分析与处理，您都给予了我许多指导。您的经验和指点，让我少走了不少弯路，也让我对工作有了更深入的理解。</p>
-            <p class="thx-message">比起完成一项具体的任务，我更珍惜在这段工作经历中得到的指导与帮助。它们不仅帮助我做好眼前的工作，也会成为我今后继续前行的宝贵经验。</p>
-            <p class="thx-message thx-highlight">无论之前我在哪里，无论今后我去往何处，我都会记得这段经历，也记得您曾经给予我的帮助。</p>
-            <p class="thx-message">能够在职业成长的路上遇到一位愿意指导自己的前辈，是一件值得感激的事。</p>
-            <p class="thx-message">感谢您的指导、信任与帮助。希望自己能够不负这份指引，在今后的工作中不断进步，把事情做得更好。</p>
-            <p class="thx-message thx-highlight">工作有始终，感激无远近。</p>
-            <p class="thx-closing">谨以此页，致谢林龙锟经理。</p>
-            <p class="thx-poem">与君同舟渡，达岸各自归</p>
-            <p class="thx-sign">—— Ziki</p>
+            <p class="thx-message">感谢林龙锟经理对本项目给予的思路启发、创意指导与方向引领。您的经验与指点，让最初的想法逐渐成为现实。衷心感谢您的帮助！</p>
           </div>
         </div>
       </div>
     </section>
   </div>
 
-  <!-- ============ 单位换算 ============ -->
+  <!-- ============ 实用工具（单位换算 / 法律法规查询） ============ -->
   <div id="convertView" class="wb-convert" hidden>
     <div class="wb-convert-head">
       <div>
-        <div class="wb-convert-title">单位换算</div>
-        <div class="wb-convert-sub">EHS 常用单位实时换算 · 输入任一数值即可查看所有单位结果</div>
+        <div class="wb-convert-title">实用工具</div>
+        <div class="wb-convert-sub">EHS 常用单位实时换算 · 安全/环境法规官方查询</div>
       </div>
       <div class="wb-convert-head-actions">
+        <div id="toolsTabs" class="tools-tabs" role="tablist" aria-label="实用工具">
+          <button type="button" class="tools-tab active" data-tools-tab="convert" role="tab">单位换算</button>
+          <button type="button" class="tools-tab" data-tools-tab="law" role="tab">法律法规查询</button>
+        </div>
         <button id="btnConvertReset" class="wb-btn ghost small" type="button">重置</button>
       </div>
     </div>
-    <div class="wb-convert-body">
+    <div id="convertBody" class="wb-convert-body">
       <aside id="convertCats" class="wb-convert-cats" aria-label="换算类别"></aside>
       <section id="convertPanel" class="wb-convert-panel"></section>
+    </div>
+    <div id="lawPanel" class="wb-law" hidden>
+      <div class="wb-law-search">
+        <input id="lawKeyword" class="wb-law-input" type="text" placeholder="输入关键词，如：动火作业、有限空间、高处作业、职业病防治…" autocomplete="off" spellcheck="false" />
+        <button id="btnLawBaidu" class="wb-btn primary small" type="button">百度查法规</button>
+        <button id="btnLawBing" class="wb-btn ghost small" type="button">Bing 查法规</button>
+      </div>
+      <div class="wb-law-hint">点击下方任一官网会在应用内新标签页打开；如已输入关键词，会自动复制到剪贴板，进官网搜索框粘贴即可。</div>
+      <div id="lawSites" class="wb-law-groups"></div>
+      <div class="wb-law-tip">以上均为国家部委或浙江省级官方网站，法规标准以官网最新发布为准。</div>
     </div>
   </div>
 

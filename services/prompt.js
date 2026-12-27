@@ -3,15 +3,25 @@ const fs = require("node:fs");
 const path = require("node:path");
 const workbook = require("./workbook.js");
 
-function loadAssets(projectRoot) {
+function loadAssets(projectRoot, overrideRoot) {
   const assetsDir = path.join(projectRoot, "assets");
-  const rubricPath = path.join(assetsDir, "rubric", "rubric.json");
+  // 在线更新过的文件优先（overrideRoot 与 assets 目录结构一致）
+  const pick = (rel) => {
+    if (overrideRoot) {
+      const p = path.join(overrideRoot, rel);
+      try {
+        if (fs.existsSync(p)) return p;
+      } catch {}
+    }
+    return path.join(assetsDir, rel);
+  };
+  const rubricPath = pick(path.join("rubric", "rubric.json"));
   const rubric = JSON.parse(fs.readFileSync(rubricPath, "utf8"));
-  const systemMd = fs.readFileSync(path.join(assetsDir, "prompt", "system.md"), "utf8");
-  const formatMd = fs.readFileSync(path.join(assetsDir, "prompt", "output-format.md"), "utf8");
-  const agentSystemMd = fs.readFileSync(path.join(assetsDir, "prompt", "agent-system.md"), "utf8");
-  const rulesMd = fs.readFileSync(path.join(assetsDir, "rules", "safe-rules.md"), "utf8");
-  const refFile = path.join(assetsDir, "template", "工作方法说明书模板.xlsx");
+  const systemMd = fs.readFileSync(pick(path.join("prompt", "system.md")), "utf8");
+  const formatMd = fs.readFileSync(pick(path.join("prompt", "output-format.md")), "utf8");
+  const agentSystemMd = fs.readFileSync(pick(path.join("prompt", "agent-system.md")), "utf8");
+  const rulesMd = fs.readFileSync(pick(path.join("rules", "safe-rules.md")), "utf8");
+  const refFile = pick(path.join("template", "工作方法说明书模板.xlsx"));
   const refWb = workbook.readWorkbookFile(refFile);
   const ref = workbook.buildReferenceText(refWb);
   return { __root: projectRoot, rubric, systemMd, formatMd, agentSystemMd, rulesMd, ref };
