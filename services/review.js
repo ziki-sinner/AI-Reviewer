@@ -3,6 +3,7 @@ const workbook = require("./workbook.js");
 const prompt = require("./prompt.js");
 const llm = require("./llm.js");
 const validate = require("./validate.js");
+const cost = require("./cost.js");
 
 function extractAnalysis(raw) {
   let head = String(raw || "");
@@ -45,6 +46,7 @@ async function runReviewPipeline({ filePath, assets, settings, sheetName, overri
   let rawText = "";
   let parsed = null;
   let validationErrors = [];
+  let usage = null; // 累计本次审核所有请求（含自动重试）的 token 用量
 
   for (let attempt = 0; attempt < 2; attempt++) {
     status(attempt === 0 ? "正在调用模型审核…" : "正在重试（第 2 次）…");
@@ -71,6 +73,7 @@ async function runReviewPipeline({ filePath, assets, settings, sheetName, overri
           }
     });
     rawText = res.content;
+    usage = cost.addUsage(usage, cost.normalizeUsage(res.usage));
     const p = validate.parseModelOutput(res.content);
     let retryErrors;
     if (!p.error) {
@@ -107,7 +110,8 @@ async function runReviewPipeline({ filePath, assets, settings, sheetName, overri
     result: parsed,
     raw: rawText,
     reasoning: reasoningText,
-    validationErrors
+    validationErrors,
+    usage
   };
 }
 

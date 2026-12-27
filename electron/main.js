@@ -13,6 +13,7 @@ const tools = require("../services/tools.js");
 const workbook = require("../services/workbook.js");
 const review = require("../services/review.js");
 const report = require("../services/report.js");
+const cost = require("../services/cost.js");
 const dst = require("../services/dst.js");
 const dstPanel = require("./dst-panel.js");
 
@@ -1713,6 +1714,7 @@ function registerIpc() {
           stats,
           validationErrors: rs.validationErrors || [],
           analysis: rs.analysis || "",
+          usage: cost.summarizeUsage(settings.model, rs.usage),
           rawOutput: rs.raw || "",
           reasoningOutput: rs.reasoning || "",
           round: 1,
@@ -1813,6 +1815,7 @@ function registerIpc() {
         const prevIssues =
           Array.isArray(prevRound.issues) && prevRound.issues.length ? prevRound.issues : report.buildIssues(prevRound.result, assets.rubric);
         const diff = report.diffIssues(prevIssues, issues);
+        const usageInfo = cost.summarizeUsage(settings.model, rs.usage);
         const newRound = {
           n: (Number(prevRound.n) || rounds.length) + 1,
           reviewedAt: now,
@@ -1824,6 +1827,7 @@ function registerIpc() {
           overrides: cleanOverrides,
           changes: computeChanges(session, cleanOverrides),
           analysis: rs.analysis || "",
+          usage: usageInfo,
           diff: {
             fixed: diff.fixed,
             remainingCount: diff.remaining.length,
@@ -1844,6 +1848,7 @@ function registerIpc() {
         session.stats = stats;
         session.validationErrors = rs.validationErrors || [];
         session.analysis = rs.analysis || "";
+        session.usage = usageInfo;
         session.rawOutput = rs.raw || "";
         session.reasoningOutput = rs.reasoning || "";
         session.model = settings.model || session.model || "";

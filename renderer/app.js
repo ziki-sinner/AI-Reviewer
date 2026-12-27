@@ -1870,6 +1870,23 @@ function fmtTime(iso) {
   }
 }
 
+function fmtTokenCount(n) {
+  const v = Number(n) || 0;
+  return v >= 1000 ? (v / 1000).toFixed(1).replace(/\.0$/, "") + "k" : String(v);
+}
+
+function fmtUsageText(u) {
+  if (!u || (!u.prompt_tokens && !u.completion_tokens)) return "";
+  let s = `本次用量：输入 ${fmtTokenCount(u.prompt_tokens)}`;
+  if (Number(u.prompt_cache_hit_tokens) > 0) s += `（缓存命中 ${fmtTokenCount(u.prompt_cache_hit_tokens)}）`;
+  s += ` / 输出 ${fmtTokenCount(u.completion_tokens)}`;
+  if (u.costRMB != null && isFinite(Number(u.costRMB))) {
+    const c = Number(u.costRMB);
+    s += ` · 约 ¥${c < 0.1 ? c.toFixed(3) : c.toFixed(2)}`;
+  }
+  return s;
+}
+
 function renderResult() {
   const s = state.session;
   if (!s || !s.result) return;
@@ -1903,6 +1920,8 @@ function renderResult() {
   $("ovSheet").textContent = "工作表：" + (s.sheet || "");
   $("ovTime").textContent = (roundNo > 1 ? `第 ${roundNo} 轮审核：` : "审核时间：") + fmtTime(reviewedAt);
   $("ovModel").textContent = s.model ? "模型：" + s.model : "";
+  const usageEl = $("ovUsage");
+  if (usageEl) usageEl.textContent = fmtUsageText((latestRound && latestRound.usage) || s.usage);
 
   renderOverviewDims();
   renderOverviewStats();
